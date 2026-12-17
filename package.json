@@ -1,0 +1,41 @@
+{
+  "name": "@brujula/backend",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "license": "Apache-2.0",
+  "description": "Agent Brújula backend: marketplace API, mcp-meta, agent pods, drun and the Lyzard data API",
+  "engines": {
+    "node": ">=22.12"
+  },
+  "workspaces": [
+    "libs/database",
+    "libs/code-review",
+    "pods/*",
+    "apps/mcp-meta",
+    "apps/api",
+    "apps/drun"
+  ],
+  "scripts": {
+    "build:libs": "npm run build -w libs/database -w libs/code-review",
+    "build": "npm run build --workspaces --if-present",
+    "typecheck": "npm run build:libs && npm run typecheck --workspaces --if-present",
+    "lint": "eslint .",
+    "test": "npm run build:libs && npm run test --workspaces --if-present",
+    "check": "npm run typecheck && npm run lint && npm run test && npm run build"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@nestjs/testing": "^12.7.2",
+    "@swc/core": "^1.16.31",
+    "@types/node": "^26.6.12",
+    "@types/pg": "^8.23.1",
+    "eslint": "^10.17.0",
+    "tsc-alias": "^1.9.12",
+    "tsc-watch": "^7.2.1",
+    "typescript": "^6.0.3",
+    "typescript-eslint": "^8.76.0",
+    "unplugin-swc": "^2.0.0",
+    "vitest": "^5.1.2"
+  }
+}

@@ -1,0 +1,117 @@
+# Agent Brújula: architecture
+
+Four public repositories in the `brujulalatam` organization replace the two monorepos
+`brujulalatam/agentbrujula` (marketplace) and `brujulalatam/lyzard` (code review bot).
+
+| Repository | Stack | Responsibility | Public URL | VPS port |
+|---|---|---|---|---|
+| `landing` | Astro, static | Marketing site: Agent Brújula landing, FAQ, guides, the Lyzard product page | `https://agentbrujula.com` (`www` redirects) | static files served by nginx |
+| `dashboard` | Astro SSR (`@astrojs/node`) | Every signed-in screen: marketplace app, agent catalogue, Lyzard code review screens | `https://app.agentbrujula.com` | 3002 |
+| `backend` | NestJS (npm workspaces) | All data and every API: marketplace API, mcp-meta, agent pods, drun, GitHub webhooks, the Lyzard data API | `https://api.agentbrujula.com` (api), `https://mcp.agentbrujula.com` (mcp-meta) | 5050 (api), 9876 (mcp-meta) |
+| `bot` | NestJS application context (no HTTP server) | Lyzard: the GitHub App's work (reviews, CI analysis, chat, fixes, merges, project reviews) | none | none |
+
+Everything runs on the VPS behind Cloudflare. Nothing is hosted on Vercel any more.
+
+## Rules that apply to every repository
+
+- Imports use the `@/` alias of the package that owns the file (→ `<package>/src`); relative imports fail lint.
+  Across backend workspaces, import by package name (`@brujula/database`).
+- Everything technical (code, comments, logs, errors, commits, READMEs) is in English. Spanish appears only as
+  end-user content (UI copy, i18n dictionaries, marketing copy). The products' UI keeps both Spanish and English.
+- Each repository has `npm run check` (typecheck, lint, test, build) and it must be green.
+- Secrets live only in `.env` files that are never committed (`.env.example` documents them).
+
+## Data ownership
+
+The backend owns all persistent data in one Postgres database (`DATABASE_URL`), one migration set per module
+(`@brujula/database` `runMigrations`, table `schema_migrations(module, name)`). The bot and the dashboard hold no
+database and no files of record: they read and write through the backend API. The bot may keep pure caches on
+local disk (for example the code graph symbol cache), never data that would be lost if the disk were wiped.
+
+The marketplace tables must stay compatible with the database the FastAPI service created in production
+(`agentbrujula-postgres`), so the new API can start on the existing volume: create with `IF NOT EXISTS` and the
+same table and column names and types.
+
+## Backend layout
+
+```
+backend/
+  libs/database       @brujula/database   pg pool + Drizzle + migration runner (shared)
+  libs/code-review    @brujula/code-review  Lyzard's side of the backend (webhooks, job queue, bot API, dashboard API)
+  apps/api            @brujula/api        HTTP API on :5050: MarketplaceModule + CodeReviewModule + /healthz
+  apps/mcp-meta       @brujula/mcp-meta   tool registry, A2A + MCP endpoints, pod supervisor on :9876
+  apps/drun           @brujula/drun       container runner CLI (nest-commander)
+  pods/<name>         @brujula/pod-<name> agent pods spawned by mcp-meta as Node subprocesses
+  contracts/          Soroban contracts (Rust; they compile to WASM and stay in Rust)
+```
+
+Build: `tsc` + `tsc-alias` per workspace (ESM output, `moduleResolution: Bundler`). Tests: Vitest with
+`unplugin-swc` (decorator metadata). Libraries must be built before the apps typecheck (`npm run build:libs`).
+
+## Contract A: dashboard ↔ marketplace API (unchanged)
+
+The NestJS API keeps the FastAPI service's HTTP surface exactly: same paths, methods, request and response
+bodies, status codes, headers (`PAYMENT-REQUIRED`, `PAYMENT-SIGNATURE`, `Authorization: Bearer <session JWT>`)
+and SSE event formats. mcp-meta keeps the Go service's surface exactly (`/a2a`, `/a2a/stream`,
+`/.well-known/agent-card.json`, `/v1/*`, `/health`, `/ready`, `/metrics`). The dashboard is ported against those
+contracts as they are today.
+
+One change: the Next.js route `POST /api/pm` (the PM's proxy into mcp-meta, which held the paid mcp-meta key and
+rate-limited per wallet) moves into the API as `POST /api/pm` with the same request and response bodies. It
+requires `Authorization: Bearer <session JWT>` (the same JWT `/api/auth/session` issues), rate-limits per
+wallet (`PM_PLANS_PER_HOUR`, default 12) and adds the mcp-meta key server-side. The dashboard calls it from its
+server with the token from its httpOnly session cookie.
+
+CORS on the API allows `ALLOWED_ORIGINS` (production: `https://app.agentbrujula.com,https://agentbrujula.com`).
+
+## Contract B: dashboard ↔ code review API
+
+Served by `CodeReviewModule` under `https://api.agentbrujula.com/v1/code-review`. The dashboard calls it from its
+server only (never from the browser), sending `Authorization: Bearer <code review session token>`. Shapes come
+from Lyzard's existing types (`src/web/github.ts` `WebUser`/`WebRepo`/`WebPull`, `src/web/views.ts`
+`RepositoryView`/`AnchorCheck`, `src/project/store.ts` `ProjectReport`), serialized as JSON.
+
+GitHub sign-in (the GitHub App's OAuth client lives in the backend):
+
+1. `GET /v1/code-review/auth/github?returnTo=/code-review/...` → 302 to GitHub's authorize URL (state in a
+   short-lived httpOnly cookie on the API host). `returnTo` must be a local dashboard path.
+2. `GET /v1/code-review/auth/github/callback` → exchanges the code, stores the session (GitHub user token
+   encrypted at rest) and 303-redirects to `${DASHBOARD_URL}/code-review/auth/complete?ticket=<one-time ticket>&returnTo=...`.
+   On failure it redirects to `${DASHBOARD_URL}/code-review?notice=sign-in-failed`.
+3. The dashboard server calls `POST /v1/code-review/auth/ticket` `{ "ticket": "..." }` → `{ "token": "...",
+   "expiresAt": "<ISO>", "user": WebUser }` (ticket valid once, 60 s) and stores `token` in its own httpOnly cookie.
+4. `POST /v1/code-review/auth/logout` revokes the session.
+
+Data:
+
+- `GET /v1/code-review/me` → `{ "user": WebUser }` (401 when the session is missing or expired)
+- `GET /v1/code-review/repos` → `{ "repos": WebRepo[], "appSlug": string, "installUrl": string }`
+- `GET /v1/code-review/repos/:owner/:repo` → `RepositoryView` (repo, open pull requests with Lyzard's status,
+  reports, branches, whether the user can write)
+- `POST /v1/code-review/repos/:owner/:repo/pulls/:number/review` → `202 { "status": "queued" }` (needs write
+  access; 403 `{ "error": "no-write" }` otherwise)
+- `POST /v1/code-review/repos/:owner/:repo/projects` `{ "branch": string }` → `202 { "reportId": string,
+  "status": "queued" | "running" }` (an already running report of that branch is returned instead of a new one)
+- `GET /v1/code-review/repos/:owner/:repo/reports/:id` → `{ "report": ProjectReport, "anchor": AnchorCheck }`
+
+Errors are `{ "error": "<code>" }` with codes the dashboard maps to its i18n notices (`not-found`, `no-write`,
+`unauthorized`, `rate-limited`, ...). Every repository route checks, with the user's own GitHub token, that the
+user can see the repository and that the app is installed on it.
+
+## Contract C: bot ↔ backend (designed with the bot)
+
+GitHub sends webhooks to the backend (`POST https://api.agentbrujula.com/v1/github/webhooks`, signature checked
+with `GITHUB_WEBHOOK_SECRET` over the raw body). The backend stores each delivery once (idempotent on
+`X-GitHub-Delivery`) and turns it, and every dashboard request, into jobs in a Postgres-backed queue. The bot
+pulls jobs over an authenticated internal API (`Authorization: Bearer ${BOT_API_KEY}`, under `/v1/bot`), leases
+them, does the work with GitHub, Claude and Stellar, and writes every result and every piece of state back
+through the same API. The exact routes are documented in `docs/bot-api.md`.
+
+## Domains and routing (nginx on the VPS, Cloudflare proxied)
+
+- `agentbrujula.com` → landing static files. `www.agentbrujula.com` → 301 to the apex.
+- `app.agentbrujula.com` → dashboard :3002.
+- `api.agentbrujula.com` → api :5050.
+- `mcp.agentbrujula.com` → mcp-meta :9876.
+- `lyzard.agentbrujula.com` → kept only so the GitHub App keeps working until its webhook and callback URLs
+  point at `api.agentbrujula.com`; then it redirects to the landing's Lyzard page.

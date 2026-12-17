@@ -1,0 +1,223 @@
+import { Networks } from '@stellar/stellar-sdk';
+import { ValueError } from '@/marketplace/common/py';
+
+/**
+ * Process-wide marketplace settings, read once at startup from the environment.
+ *
+ * Ported from `research_agent.stellar_config` and `research_agent.x402_config`.
+ * The same guards run here, so a misconfigured deployment refuses to start
+ * instead of moving money on the wrong network. Unset variables fall back to
+ * the network defaults; a variable set to an empty string stays empty, exactly
+ * like `os.getenv(name, default)`.
+ */
+export type StellarNetwork = 'testnet' | 'public';
+
+export interface StellarSettings {
+  network: StellarNetwork;
+  passphrase: string;
+  horizonUrl: string;
+  rpcUrl: string;
+  friendbotUrl: string | null;
+  toolRegistryContractId: string | null;
+  complianceContractId: string | null;
+  usdcTokenId: string | null;
+  escrowContractId: string | null;
+}
+
+export interface X402Settings {
+  enabled: boolean;
+  facilitatorUrl: string;
+  network: string;
+  allowMainnet: boolean;
+  isMainnet: boolean;
+  usdcAddress: string | null;
+  escrowContract: string | null;
+  budgetMargin: number;
+}
+
+export interface MarketplaceSettings {
+  stellar: StellarSettings;
+  x402: X402Settings;
+  maxA2aTaskWords: number;
+  maxA2aEstimatedUsdc: number;
+  maxTeamAgents: number;
+  maxTeamCapabilities: number;
+  maxTeamEstimatedUsdc: number;
+  prepareWalletMintCooldownSeconds: number;
+  refundSweeperMaxPerCycle: number;
+  refundSweeperRetryIntervalSeconds: number;
+  stellarLowBalanceXlm: number;
+  azureFdid: string;
+  pmPlansPerHour: number;
+  /**
+   * Optional: name of a header carrying the real client IP (for example
+   * `CF-Connecting-IP` behind Cloudflare). Empty keeps the original behaviour:
+   * the rightmost `X-Forwarded-For` entry, then the socket address.
+   */
+  rateLimitIpHeader: string;
+}
+
+export const MARKETPLACE_SETTINGS = Symbol('MARKETPLACE_SETTINGS');
+
+export const TESTNET_DEFAULTS = {
+  horizonUrl: 'https://horizon-testnet.stellar.org',
+  rpcUrl: 'https://soroban-testnet.stellar.org',
+  friendbotUrl: 'https://friendbot.stellar.org',
+  toolRegistry: 'CARJRAXMYOM7TNNCR2K4OVZTO6BYUTUIW5AB2ZHDSF5UZXBSWU7YZQBW',
+  compliance: 'CA6CNNWPEP7CIOQA2YOQ425O6BVU6JUVY4375MBCO6D4FRXGN2ZCPHD2',
+  usdc: 'CDUQPQI6SCMDBWK4ZKBMJGMGSJHHO5ARKDW45M7GJSEFNC44RUPD2WJQ',
+  escrow: 'CAMPNA3TNE23UYM5WSTXHQWA5HGU7HL6M2T64R5VNQT5PJS6UBIXOCCO',
+} as const;
+
+type Env = Record<string, string | undefined>;
+
+/** `os.getenv(name, default)`: only an unset variable takes the default. */
+function getenv(env: Env, name: string, fallback: string): string;
+function getenv(env: Env, name: string, fallback: string | null): string | null;
+function getenv(env: Env, name: string, fallback: string | null): string | null {
+  const value = env[name];
+  return value === undefined ? fallback : value;
+}
+
+function pyInt(env: Env, name: string, fallback: string): number {
+  const raw = getenv(env, name, fallback).trim();
+  if (!/^[+-]?\d+$/.test(raw)) throw new Error(`invalid literal for int() with base 10: '${raw}' (${name})`);
+  return Number.parseInt(raw, 10);
+}
+
+function pyFloat(env: Env, name: string, fallback: string): number {
+  const raw = getenv(env, name, fallback).trim();
+  const value = Number(raw);
+  if (raw === '' || Number.isNaN(value)) throw new Error(`could not convert string to float: '${raw}' (${name})`);
+  return value;
+}
+
+export function loadStellarSettings(env: Env = process.env): StellarSettings {
+  const network = getenv(env, 'STELLAR_NETWORK', 'testnet').toLowerCase();
+  let defaults: {
+    passphrase: string;
+    horizon: string;
+    rpc: string;
+    friendbot: string | null;
+    registry: string | null;
+    compliance: string | null;
+    usdc: string | null;
+    escrow: string | null;
+  };
+  if (network === 'testnet') {
+    defaults = {
+      passphrase: Networks.TESTNET,
+      horizon: TESTNET_DEFAULTS.horizonUrl,
+      rpc: TESTNET_DEFAULTS.rpcUrl,
+      friendbot: TESTNET_DEFAULTS.friendbotUrl,
+      registry: TESTNET_DEFAULTS.toolRegistry,
+      compliance: TESTNET_DEFAULTS.compliance,
+      usdc: TESTNET_DEFAULTS.usdc,
+      escrow: TESTNET_DEFAULTS.escrow,
+    };
+  } else if (network === 'public') {
+    defaults = {
+      passphrase: Networks.PUBLIC,
+      horizon: 'https://horizon.stellar.org',
+      rpc: 'https://soroban.stellar.org',
+      friendbot: null,
+      registry: null,
+      compliance: null,
+      usdc: null,
+      escrow: null,
+    };
+  } else {
+    throw new ValueError(`Unknown STELLAR_NETWORK='${network}'. Use 'testnet' or 'public'.`);
+  }
+  return {
+    network,
+    passphrase: defaults.passphrase,
+    horizonUrl: getenv(env, 'STELLAR_HORIZON_URL', defaults.horizon),
+    rpcUrl: getenv(env, 'STELLAR_RPC_URL', defaults.rpc),
+    friendbotUrl: defaults.friendbot,
+    toolRegistryContractId: getenv(env, 'TOOL_REGISTRY_CONTRACT_ID', defaults.registry),
+    complianceContractId: getenv(env, 'COMPLIANCE_CONTRACT_ID', defaults.compliance),
+    usdcTokenId: getenv(env, 'X402_USDC_ADDRESS', defaults.usdc),
+    escrowContractId: getenv(env, 'X402_ESCROW_CONTRACT', defaults.escrow),
+  };
+}
+
+export function loadX402Settings(stellar: StellarSettings, env: Env = process.env): X402Settings {
+  const enabled = getenv(env, 'X402_ENABLED', 'true').toLowerCase() === 'true';
+  const facilitatorUrl = getenv(env, 'X402_FACILITATOR_URL', 'https://x402.org/facilitator');
+  const fromStellar = stellar.network === 'public' ? 'stellar:mainnet' : 'stellar:testnet';
+  const network = getenv(env, 'X402_NETWORK', fromStellar);
+  const allowMainnet = getenv(env, 'X402_ALLOW_MAINNET', 'false').toLowerCase() === 'true';
+  const isMainnet = stellar.network === 'public' || network === 'stellar:mainnet';
+
+  if (network !== fromStellar) {
+    throw new Error(
+      `X402_NETWORK='${network}' contradicts STELLAR_NETWORK='${stellar.network}' ` +
+        `(which implies '${fromStellar}'). A payment verified against one ` +
+        `network must never be honoured as payment on the other. Set both, or neither.`,
+    );
+  }
+  if (enabled && isMainnet && !allowMainnet) {
+    throw new Error(
+      'Refusing to start: x402 is enabled against MAINNET but X402_ALLOW_MAINNET ' +
+        'is not set. Real USDC moves on this configuration. Set ' +
+        'X402_ALLOW_MAINNET=true to confirm that is intended.',
+    );
+  }
+  if (enabled && stellar.network === 'public') {
+    const missing = (
+      [
+        ['X402_USDC_ADDRESS', stellar.usdcTokenId],
+        ['X402_ESCROW_CONTRACT', stellar.escrowContractId],
+      ] as const
+    )
+      .filter(([, value]) => value === null)
+      .map(([name]) => name);
+    if (missing.length) {
+      throw new Error(
+        `STELLAR_NETWORK=public requires ${missing.join(', ')} to be set (no default exists on mainnet).`,
+      );
+    }
+  }
+  return {
+    enabled,
+    facilitatorUrl,
+    network,
+    allowMainnet,
+    isMainnet,
+    usdcAddress: stellar.usdcTokenId,
+    escrowContract: stellar.escrowContractId,
+    budgetMargin: pyFloat(env, 'BUDGET_MARGIN', '1.5'),
+  };
+}
+
+export function loadMarketplaceSettings(env: Env = process.env): MarketplaceSettings {
+  const stellar = loadStellarSettings(env);
+  return {
+    stellar,
+    x402: loadX402Settings(stellar, env),
+    maxA2aTaskWords: pyInt(env, 'MAX_A2A_TASK_WORDS', '5000'),
+    maxA2aEstimatedUsdc: pyFloat(env, 'MAX_A2A_ESTIMATED_USDC', '5.00'),
+    maxTeamAgents: pyInt(env, 'MAX_TEAM_AGENTS', '10'),
+    maxTeamCapabilities: pyInt(env, 'MAX_TEAM_CAPABILITIES', '10'),
+    maxTeamEstimatedUsdc: pyFloat(env, 'MAX_TEAM_ESTIMATED_USDC', '5.00'),
+    prepareWalletMintCooldownSeconds: pyInt(env, 'PREPARE_WALLET_MINT_COOLDOWN_SECONDS', '3600'),
+    refundSweeperMaxPerCycle: pyInt(env, 'REFUND_SWEEPER_MAX_PER_CYCLE', '10'),
+    refundSweeperRetryIntervalSeconds: pyFloat(env, 'REFUND_SWEEPER_RETRY_INTERVAL_SECONDS', '600'),
+    stellarLowBalanceXlm: pyFloat(env, 'STELLAR_LOW_BALANCE_XLM', '10'),
+    azureFdid: getenv(env, 'AZURE_FDID', '').trim(),
+    // Exactly the Next.js route's parse: `Number(PM_PLANS_PER_HOUR || "12")`.
+    pmPlansPerHour: Number(env.PM_PLANS_PER_HOUR || '12'),
+    rateLimitIpHeader: (env.RATE_LIMIT_IP_HEADER ?? '').trim(),
+  };
+}
+
+/** Raise a clear error if a contract ID is needed but not configured. */
+export function requireContractId(name: string, value: string | null | undefined, network: StellarNetwork): string {
+  if (value === null || value === undefined) {
+    throw new Error(
+      `${name} is not configured. Set the environment variable (STELLAR_NETWORK=${network} has no default for it).`,
+    );
+  }
+  return value;
+}

@@ -1,5 +1,86 @@
-import { Module } from '@nestjs/common';
+import { type MiddlewareConsumer, Module, type NestModule } from '@nestjs/common';
+import { APP_FILTER } from '@nestjs/core';
+import { SESSION_TOKENS, SessionTokens } from '@/marketplace/auth/session-tokens';
+import { WalletAuthService } from '@/marketplace/auth/wallet-auth.service';
+import { loadMarketplaceSettings, MARKETPLACE_SETTINGS } from '@/marketplace/config/settings';
+import { KnowledgeService } from '@/marketplace/hebbian/knowledge-store';
+import { WalletAuthGuard, X402Guard } from '@/marketplace/http/guards';
+import { AuthGate, FrontDoorOriginGate, SecurityHeaders } from '@/marketplace/http/middlewares';
+import { RateLimiter } from '@/marketplace/http/rate-limiter';
+import { MarketplaceRouterFilter } from '@/marketplace/http/router-exception.filter';
+import { McpClient } from '@/marketplace/mcp/mcp-client';
+import { PmController } from '@/marketplace/pm/pm.controller';
+import { PmService } from '@/marketplace/pm/pm.service';
+import { RefundSweeperScheduler } from '@/marketplace/refunds/refund-sweeper.scheduler';
+import { A2AController } from '@/marketplace/routes/a2a.controller';
+import { AccountController } from '@/marketplace/routes/account.controller';
+import { AgentsController } from '@/marketplace/routes/agents.controller';
+import { HebbianController } from '@/marketplace/routes/hebbian.controller';
+import { HireController } from '@/marketplace/routes/hire.controller';
+import { StellarHealth, SystemController } from '@/marketplace/routes/system.controller';
+import { TeamController } from '@/marketplace/routes/team.controller';
+import { VerifyController } from '@/marketplace/routes/verify.controller';
+import { StellarChain } from '@/marketplace/stellar/chain';
+import { EscrowClient } from '@/marketplace/stellar/escrow';
+import { EvidenceClient } from '@/marketplace/stellar/evidence';
+import { Identity8004, StellarAccounts } from '@/marketplace/stellar/identity';
+import { Orchestrator } from '@/marketplace/stellar/orchestrator';
+import { ToolRegistry } from '@/marketplace/stellar/tool-registry';
+import { TaskRecords } from '@/marketplace/store/task-records';
+import { TaskStore } from '@/marketplace/store/task-store';
+import { Estimates } from '@/marketplace/x402/estimates';
+import { X402Service } from '@/marketplace/x402/x402.service';
 
-/** The Agent Brújula marketplace API (port of the FastAPI orchestrator). Placeholder until implemented. */
-@Module({})
-export class MarketplaceModule {}
+/**
+ * The Agent Brújula marketplace API: the port of the FastAPI orchestrator
+ * (`api/server.py` and the `research_agent` package). Paths, bodies, status
+ * codes, headers and SSE formats are the original's; `POST /api/pm` moved
+ * here from the dashboard. The database pool comes from the global
+ * `DatabaseModule`; the tables from `marketplaceMigrations`.
+ */
+export const MARKETPLACE_CONTROLLERS = [
+  SystemController,
+  HireController,
+  TeamController,
+  A2AController,
+  AccountController,
+  AgentsController,
+  VerifyController,
+  HebbianController,
+  PmController,
+];
+
+@Module({
+  controllers: MARKETPLACE_CONTROLLERS,
+  providers: [
+    { provide: MARKETPLACE_SETTINGS, useFactory: () => loadMarketplaceSettings() },
+    { provide: SESSION_TOKENS, useFactory: () => SessionTokens.fromEnv() },
+    { provide: APP_FILTER, useClass: MarketplaceRouterFilter },
+    TaskStore,
+    TaskRecords,
+    StellarChain,
+    Orchestrator,
+    ToolRegistry,
+    EscrowClient,
+    EvidenceClient,
+    Identity8004,
+    StellarAccounts,
+    X402Service,
+    Estimates,
+    McpClient,
+    KnowledgeService,
+    RateLimiter,
+    WalletAuthService,
+    X402Guard,
+    WalletAuthGuard,
+    StellarHealth,
+    PmService,
+    RefundSweeperScheduler,
+  ],
+})
+export class MarketplaceModule implements NestModule {
+  configure(consumer: MiddlewareConsumer): void {
+    // Outermost first, as the Starlette stack ran them.
+    consumer.apply(FrontDoorOriginGate, AuthGate, SecurityHeaders).forRoutes(...MARKETPLACE_CONTROLLERS);
+  }
+}

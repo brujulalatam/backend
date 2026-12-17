@@ -1,4 +1,3 @@
-import { randomUUID } from 'node:crypto';
 import { Keypair } from '@stellar/stellar-sdk';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createMarketplaceApp, type Harness, postJson, walletAuthHeader } from '@test/marketplace/support/app';
@@ -21,7 +20,8 @@ afterEach(async () => {
 });
 
 function authFor(wallet: Keypair): Record<string, string> {
-  return { 'x-wallet-auth': walletAuthHeader(wallet, randomUUID().replace(/-/g, '')) };
+  // Challenges must be issued by the server now; any string was accepted before.
+  return { 'x-wallet-auth': walletAuthHeader(wallet, h!.challenge()) };
 }
 
 describe('auth required', () => {

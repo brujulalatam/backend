@@ -1,4 +1,3 @@
-import { randomUUID } from 'node:crypto';
 import { Keypair } from '@stellar/stellar-sdk';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ToolRegistry } from '@/marketplace/stellar/tool-registry';
@@ -50,7 +49,7 @@ describe('POST /api/build-deactivate', () => {
       unsigned_xdr: 'AAAA_FAKE_XDR',
       handle: 'test-agent',
     });
-    const challenge = `deactivate-${randomUUID().replace(/-/g, '')}`;
+    const challenge = h.challenge();
     const resp = await h.request(
       '/api/build-deactivate',
       postJson({ handle: 'test-agent' }, { 'x-wallet-auth': walletAuthHeader(kp, challenge) }),

@@ -18,12 +18,21 @@ export function stateOf(req: Request): MarketplaceState {
   return typed.marketplace;
 }
 
-/** `_get_wallet(request)`: the payer wallet set by the x402 gate, or "". */
+/**
+ * `_get_wallet(request)`: the wallet a paid task is bound to. The gate only
+ * lets a payment through when its payer is the authenticated caller, so this
+ * is that wallet; "" when x402 is off.
+ */
 export function paymentWallet(req: Request): string {
-  return stateOf(req).payment?.walletAddress ?? '';
+  const payment = stateOf(req).payment;
+  return payment?.callerWallet || payment?.walletAddress || '';
 }
 
-/** `request.state.escrow_task_id`, or "". */
+/**
+ * `request.state.escrow_task_id`, or "". Only set on routes declared with
+ * `X402Gate({ escrow })`, after the escrow was checked and claimed for this
+ * call.
+ */
 export function escrowTaskId(req: Request): string {
   return stateOf(req).payment?.escrowTaskId ?? '';
 }

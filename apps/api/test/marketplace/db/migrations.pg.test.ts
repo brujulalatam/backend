@@ -195,6 +195,18 @@ for (const [label, url] of targets) {
       expect(await store.checkNonce(nonce)).toBe(false); // true means "never seen"
       await store.recordNonce(`${nonce}-b`);
       expect(await store.cleanupNonces(300)).toBeGreaterThanOrEqual(0);
+      // Paid-call claims outlive the cleanup; challenge nonces do not.
+      expect(await store.claimEscrowTask(`escrow-${run}`)).toBe(true);
+      expect(await store.claimEscrowTask(`escrow-${run}`)).toBe(false);
+      expect(await store.claimNonce(`x402-payment:tx-${run}`)).toBe(true);
+      await store.cleanupNonces(-1);
+      expect(await store.checkNonce(nonce)).toBe(true);
+      expect(await store.checkNonce(`escrow-task:escrow-${run}`)).toBe(false);
+      expect(await store.checkNonce(`x402-payment:tx-${run}`)).toBe(false);
+      // A new task is insert-only.
+      expect(await store.insertTask({ taskId: `insert-${run}`, walletAddress: 'GA' })).toBe(true);
+      expect(await store.insertTask({ taskId: `insert-${run}`, walletAddress: 'GB' })).toBe(false);
+      expect(await store.getTask(`insert-${run}`)).toMatchObject({ wallet_address: 'GA' });
 
       const wallet = `GACC${run}`;
       const first = await store.upsertAccount(wallet, 'Ana', 'ana@example.com');

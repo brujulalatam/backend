@@ -6,6 +6,7 @@ import { MARKETPLACE_SETTINGS, type MarketplaceSettings } from '@/marketplace/co
 import { HttpError } from '@/marketplace/http/errors';
 import { SESSION_TOKENS, SessionTokenError, type SessionTokens } from '@/marketplace/auth/session-tokens';
 import { verifyWalletSignature } from '@/marketplace/auth/wallet-signature';
+import { AuthChallenges } from '@/marketplace/auth/challenges';
 import { TaskStore } from '@/marketplace/store/task-store';
 
 /**
@@ -25,17 +26,24 @@ function memoText(memo: Memo): string | null {
 
 @Injectable()
 export class WalletAuthService {
+  /** Issues and recognises the server's own sign-in challenges (`/api/auth/challenge*`). */
+  readonly challenges: AuthChallenges;
+
   constructor(
     private readonly store: TaskStore,
     @Inject(SESSION_TOKENS) private readonly tokens: SessionTokens,
     @Inject(MARKETPLACE_SETTINGS) private readonly settings: MarketplaceSettings,
-  ) {}
+  ) {
+    this.challenges = new AuthChallenges(tokens.deriveKey('wallet-auth-challenge'));
+  }
 
   /**
    * Validate a signed wallet challenge; throws `HttpError` on failure.
    *
-   * Consumes one of the challenge's two nonce slots first (401 once both are
-   * used). Format 1 is a SEP-53 message signature; Format 2 a signed
+   * The challenge must be one this server issued, for this public key or
+   * for none, less than five minutes ago (401 otherwise: the original took
+   * any string). Then one of its two nonce slots is consumed, atomically and
+   * before the signature is checked (401 once both are used). Format 1 is a SEP-53 message signature; Format 2 a signed
    * challenge transaction carrying the challenge in its memo and in a
    * `manage_data auth_challenge` op (never submitted).
    */
@@ -47,6 +55,9 @@ export class WalletAuthService {
   ): Promise<void> {
     if (!publicKey || !challenge) throw new HttpError(400, 'Missing publicKey or challenge');
     if (!signature && !signedXdr) throw new HttpError(400, 'Missing signature or signedXdr');
+    if (!this.challenges.verify(challenge, publicKey)) {
+      throw new HttpError(401, 'Challenge was not issued by this server or has expired');
+    }
 
     if (!(await this.store.claimNonce(`auth-challenge-${challenge}`))) {
       if (!(await this.store.claimNonce(`auth-challenge-2-${challenge}`))) {

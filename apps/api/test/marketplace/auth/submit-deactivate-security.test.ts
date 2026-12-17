@@ -1,4 +1,3 @@
-import { randomUUID } from 'node:crypto';
 import { Account, Keypair, Operation, TransactionBuilder } from '@stellar/stellar-sdk';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createMarketplaceApp, type Harness, postJson, walletAuthHeader } from '@test/marketplace/support/app';
@@ -19,8 +18,9 @@ afterEach(async () => {
   h = undefined;
 });
 
+/** A challenge issued by the server (the original made one up, which is refused now). */
 function freshChallenge(): string {
-  return randomUUID().replace(/-/g, '');
+  return h!.challenge();
 }
 
 describe('submit-deactivate auth', () => {

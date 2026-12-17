@@ -1,4 +1,3 @@
-import { randomUUID } from 'node:crypto';
 import { Account, Keypair, Memo, Operation, type Transaction, TransactionBuilder } from '@stellar/stellar-sdk';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createMarketplaceApp, type Harness, walletAuthHeader } from '@test/marketplace/support/app';
@@ -52,7 +51,7 @@ describe('signed XDR auth', () => {
   it('still accepts the signature format (Format 1)', async () => {
     h = await createMarketplaceApp();
     const kp = Keypair.random();
-    const challenge = randomUUID().replace(/-/g, '');
+    const challenge = h.challenge();
     // The original signed the raw challenge bytes; since SEP-53 was adopted
     // (wallet_auth.py:69, commit f084a22) the Python server answers that with
     // 403 too. Format 1 is a SEP-53 signature now.
@@ -111,10 +110,38 @@ describe('DEV-72 challenge binding', () => {
     h = await createMarketplaceApp();
     const a = Keypair.random();
     const b = Keypair.random();
+    // A challenge issued without a key, so the request reaches the source
+    // check: a transaction from `a` carrying it, presented as `b`.
+    const challenge = h.challenge();
+    const tx = new TransactionBuilder(new Account(a.publicKey(), '0'), {
+      fee: '100',
+      networkPassphrase: h.settings.stellar.passphrase,
+    })
+      .addOperation(Operation.manageData({ name: 'auth_challenge', value: challenge }))
+      .addMemo(Memo.text(challenge.slice(0, 28)))
+      .setTimeout(300)
+      .build();
+    tx.sign(a);
+    const resp = await h.request(EXECUTE, {
+      headers: { 'x-wallet-auth': signedXdrAuthHeader(b.publicKey(), challenge, tx.toXDR()) },
+    });
+    expect(resp.status).toBe(403);
+    expect(((await resp.json()) as { detail: string }).detail).toBe(
+      'Signed XDR source account does not match claimed publicKey',
+    );
+  });
+
+  it('refuses a challenge bound to another key (401), before any signature check', async () => {
+    h = await createMarketplaceApp();
+    const a = Keypair.random();
+    const b = Keypair.random();
     const { challenge, signedXdr } = await signChallengeTx(h, a);
     const resp = await h.request(EXECUTE, {
       headers: { 'x-wallet-auth': signedXdrAuthHeader(b.publicKey(), challenge, signedXdr) },
     });
-    expect(resp.status).toBe(403);
+    expect(resp.status).toBe(401);
+    expect(((await resp.json()) as { detail: string }).detail).toBe(
+      'Challenge was not issued by this server or has expired',
+    );
   });
 });

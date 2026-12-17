@@ -1,11 +1,13 @@
+import { createHash } from 'node:crypto';
 import { Controller, HttpCode, Logger, Post, Req, UseFilters, UseGuards } from '@nestjs/common';
 import type { Request } from 'express';
-import { errorMessage, fixed7 } from '@/marketplace/common/py';
+import { WalletAuthService } from '@/marketplace/auth/wallet-auth.service';
+import { errorMessage, fixed7, uuidHex } from '@/marketplace/common/py';
 import { DetailExceptionFilter } from '@/marketplace/http/detail-exception.filter';
 import { HttpError } from '@/marketplace/http/errors';
 import { X402Gate, X402Guard } from '@/marketplace/http/guards';
 import { RateLimiter } from '@/marketplace/http/rate-limiter';
-import { escrowTaskId } from '@/marketplace/http/request-context';
+import { escrowTaskId, paymentWallet } from '@/marketplace/http/request-context';
 import { validateBody } from '@/marketplace/http/validation';
 import { type A2AResult, McpClient } from '@/marketplace/mcp/mcp-client';
 import { formatOutput } from '@/marketplace/routes/support';
@@ -39,6 +41,7 @@ export class A2AController {
     private readonly escrow: EscrowClient,
     private readonly orchestrator: Orchestrator,
     private readonly limiter: RateLimiter,
+    private readonly auth: WalletAuthService,
   ) {}
 
   /**
@@ -61,6 +64,34 @@ export class A2AController {
     throw new HttpError(502, message);
   }
 
+  /**
+   * The A2A conversation id, kept per wallet. mcp-meta keys a conversation by
+   * its `contextId` alone, and the original passed the client's `context_id`
+   * straight through, so anyone who knew (or guessed) another caller's id
+   * could read and continue that conversation. Ids are now namespaced with a
+   * hash of the authenticated wallet before they reach mcp-meta and returned
+   * without it, so a client keeps using its own ids and never reaches
+   * another wallet's. A `context_id` from a caller with no wallet is refused.
+   */
+  private async conversation(
+    req: Request,
+    clientContextId: string | null,
+  ): Promise<{ upstream: string | null; toClient: (id: string | null) => string | null }> {
+    let wallet = paymentWallet(req);
+    if (!wallet && (req.header('authorization') || req.header('x-wallet-auth'))) {
+      wallet = await this.auth.authenticate(req);
+    }
+    if (!wallet) {
+      if (clientContextId) throw new HttpError(401, 'context_id requires wallet authentication');
+      return { upstream: null, toClient: (id) => id };
+    }
+    const prefix = `${createHash('sha256').update(`a2a-context\n${wallet}`).digest('hex').slice(0, 24)}:`;
+    return {
+      upstream: prefix + (clientContextId || uuidHex()),
+      toClient: (id) => (id !== null && id.startsWith(prefix) ? id.slice(prefix.length) : id),
+    };
+  }
+
   private async settleFlat(taskId: string, stroops: number, label: string): Promise<Record<string, unknown> | null> {
     if (!taskId) return null;
     try {
@@ -78,7 +109,8 @@ export class A2AController {
   @Post('debate')
   @HttpCode(200)
   @UseGuards(X402Guard)
-  @X402Gate({ price: '0.25', estimate: 'debate' })
+  // The escrow must outlive the 180 s debate plus the settlement.
+  @X402Gate({ price: '0.25', estimate: 'debate', escrow: { minDeadlineSeconds: 210 } })
   async debate(@Req() req: Request): Promise<unknown> {
     const body = validateBody(DebateSchema, req.body);
     this.limiter.hit(req, 'debate', '3/minute');
@@ -101,14 +133,16 @@ export class A2AController {
   @Post('execute-a2a')
   @HttpCode(200)
   @UseGuards(X402Guard)
-  @X402Gate({ price: '0.10', estimate: 'a2a' })
+  // The escrow must outlive the 120 s A2A call plus the settlement.
+  @X402Gate({ price: '0.10', estimate: 'a2a', escrow: { minDeadlineSeconds: 150 } })
   async executeA2a(@Req() req: Request): Promise<Record<string, unknown>> {
     const body = validateBody(ExecuteA2ASchema, req.body);
     this.limiter.hit(req, 'execute-a2a', '5/minute');
     const taskId = escrowTaskId(req);
+    const context = await this.conversation(req, body.context_id);
     let a2a: Partial<A2AResult> = {};
     try {
-      a2a = await this.mcp.sendA2aMessage(body.task, { contextId: body.context_id, timeout: 120 });
+      a2a = await this.mcp.sendA2aMessage(body.task, { contextId: context.upstream, timeout: 120 });
     } catch (error) {
       await this.failWithRefund(taskId, `A2A execution failed: ${errorMessage(error)}`);
     }
@@ -120,7 +154,7 @@ export class A2AController {
       output: formatOutput(rawOutput as string),
       status: a2a.status ?? 'completed',
       task_id: a2a.task_id ?? '',
-      context_id: a2a.context_id ?? null,
+      context_id: context.toClient(a2a.context_id ?? null),
       escrow_task_id: taskId,
       settlement,
       settlement_status: settlement ? 'settled' : 'pending',

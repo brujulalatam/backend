@@ -69,7 +69,9 @@ describe('POST /api/auth/session', () => {
     h = await createMarketplaceApp({ env: SECRET_ENV });
     const signer = Keypair.random();
     const claimed = Keypair.random();
-    const { challenge, signedXdr } = await signChallengeTx(h, signer);
+    // The challenge is issued for the claimed key (a challenge bound to the
+    // signer's own key is refused earlier, with 401); the signature is not hers.
+    const { challenge, signedXdr } = await signChallengeTx(h, signer, claimed.publicKey());
     const resp = await h.request(
       '/api/auth/session',
       postJson({ publicKey: claimed.publicKey(), challenge, signedXdr }),

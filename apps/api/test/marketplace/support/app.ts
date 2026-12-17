@@ -5,6 +5,7 @@ import { PG_POOL } from '@brujula/database';
 import { Keypair } from '@stellar/stellar-sdk';
 import type { Pool } from 'pg';
 import { type Mock, vi } from 'vitest';
+import { WalletAuthService } from '@/marketplace/auth/wallet-auth.service';
 import { SESSION_TOKENS, type SessionTokens } from '@/marketplace/auth/session-tokens';
 import { sep53Digest } from '@/marketplace/auth/wallet-signature';
 import { loadMarketplaceSettings, MARKETPLACE_SETTINGS, type MarketplaceSettings } from '@/marketplace/config/settings';
@@ -146,6 +147,8 @@ export interface Harness {
   request: (path: string, init?: RequestInit) => Promise<Response>;
   /** A session JWT for `publicKey` (the Bearer token `/api/auth/session` issues). */
   bearer: (publicKey: string) => string;
+  /** A sign-in challenge issued by this server, as `GET /api/auth/challenge` hands out (bound to `publicKey` when given). */
+  challenge: (publicKey?: string) => string;
   /** Spy on the registry's `listActiveFull` (and `getRep` → 0) and answer with `tools`. */
   mockRegistry: (tools: (Partial<ToolEntry> & { handle: string })[]) => ToolEntry[];
   close: () => Promise<void>;
@@ -224,6 +227,7 @@ export async function createMarketplaceApp(
     store: app.get(TaskStore),
     request: (path, init) => globalThis.fetch(`${url}${path}`, init),
     bearer: (publicKey) => app.get<SessionTokens>(SESSION_TOKENS).issue(publicKey).token,
+    challenge: (publicKey = '') => app.get(WalletAuthService).challenges.issue(publicKey, 'message'),
     mockRegistry: (tools) => {
       const entries = tools.map((t) => tool(t));
       vi.spyOn(app.get(ToolRegistry), 'listActiveFull').mockResolvedValue(entries);

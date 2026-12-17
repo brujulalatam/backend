@@ -28,12 +28,14 @@ import { agent8004Id, explorerBase, findTool, formatOutput, sseEvent, startSse, 
 import { StellarChain } from '@/marketplace/stellar/chain';
 import { DEFAULT_TESTNET_REGISTRY, Identity8004 } from '@/marketplace/stellar/identity';
 import { EscrowClient } from '@/marketplace/stellar/escrow';
+import { type EscrowDeposit, isServerIssuedTaskId, NotAnEscrowDeposit, readEscrowDeposit } from '@/marketplace/stellar/escrow-deposit';
 import { buildEvidencePackage, EvidenceClient, EvidenceNotConfigured, evidenceHash, verifyDelivery } from '@/marketplace/stellar/evidence';
 import { Orchestrator } from '@/marketplace/stellar/orchestrator';
 import { stroopsToXlm, ToolRegistry } from '@/marketplace/stellar/tool-registry';
-import { TaskRecords } from '@/marketplace/store/task-records';
+import { TaskConflictError, type TaskRecord, TaskRecords } from '@/marketplace/store/task-records';
 import { TaskStore } from '@/marketplace/store/task-store';
 import { matchCapabilities } from '@/marketplace/team/team';
+import { EscrowPayments } from '@/marketplace/x402/escrow-payments';
 
 /**
  * Single-agent marketplace flow: discover, hire (x402), client-signed escrow
@@ -119,6 +121,7 @@ export class HireController {
     private readonly mcp: McpClient,
     private readonly knowledge: KnowledgeService,
     private readonly limiter: RateLimiter,
+    private readonly escrowPayments: EscrowPayments,
     @Inject(MARKETPLACE_SETTINGS) private readonly settings: MarketplaceSettings,
   ) {}
 
@@ -310,6 +313,52 @@ export class HireController {
       if (!tool) throw new HttpError(404, `Agent '${body.agent_handle}' not found`);
     }
 
+    // What the signed transaction does is checked before it is sent: it must
+    // be this wallet's own create_escrow deposit for the task, paying the
+    // expected agent at least its rate. The original submitted whatever it
+    // was given and then bound the record to the client's `task_id`.
+    let deposit: EscrowDeposit;
+    try {
+      deposit = readEscrowDeposit(body.signed_xdr, this.settings.stellar.passphrase, this.settings.x402.escrowContract ?? '');
+    } catch (error) {
+      if (error instanceof NotAnEscrowDeposit) throw new HttpError(400, error.message);
+      throw error;
+    }
+    if (deposit.source !== wallet) throw new HttpError(403, 'signed_xdr must be sent from the authenticated wallet');
+    if (deposit.client !== wallet) {
+      throw new HttpError(403, 'The escrow deposit must be funded by the authenticated wallet');
+    }
+    const orchestrator = this.orchestrator.keypair();
+    let expectedAgent: string | null = orchestrator ? orchestrator.publicKey() : null;
+    if (!expectedAgent && tool) {
+      const id8004 = agent8004Id(body.agent_handle, (m) => this.logger.warn(m));
+      [expectedAgent] = await this.identity.resolvePaymentAddress(id8004, tool.agent);
+    }
+    if (expectedAgent && deposit.agent !== expectedAgent) {
+      throw new HttpError(400, 'The escrow deposit does not pay the expected agent');
+    }
+    const minStroops = tool ? BigInt(Math.max(1, Math.trunc(tool.rate_stroops || 0))) : 1n;
+    if (deposit.amountStroops < minStroops) {
+      throw new HttpError(400, `The escrow deposit is below the agent's rate (${minStroops} stroops)`);
+    }
+
+    let taskId: string;
+    let linked: TaskRecord | null = null;
+    if (body.link_task_id) {
+      linked = await this.records.load(body.link_task_id, wallet);
+      if (!linked) throw new HttpError(404, "Task not found or you don't own it");
+      taskId = deposit.taskId;
+    } else {
+      if (body.task_id && body.task_id !== deposit.taskId) {
+        throw new HttpError(400, 'task_id does not match the task id of the escrow deposit');
+      }
+      taskId = deposit.taskId;
+      if (!isServerIssuedTaskId(taskId)) {
+        throw new HttpError(400, 'The escrow deposit does not carry a task id issued by /api/build-payment');
+      }
+      if (await this.store.getTask(taskId)) throw new HttpError(409, 'Task id already in use');
+    }
+
     let txHash: string;
     try {
       const server = this.chain.rpc();
@@ -332,9 +381,16 @@ export class HireController {
       throw new HttpError(502, `Failed to submit transaction: ${errorMessage(error)}`);
     }
 
-    const taskId = body.task_id || `hire-${body.agent_handle}-${Math.trunc(nowSeconds())}`;
+    // The escrow is read back from the chain; a task whose escrow is not
+    // confirmed is kept (so the deposit is not lost) but cannot be executed
+    // until it is.
+    const escrowVerified = await this.escrowPayments.depositConfirmed(deposit.taskId, wallet, {
+      minStroops,
+      attempts: 3,
+      intervalMs: this.pollIntervalMs,
+    });
+
     const deadline = Math.trunc(nowSeconds()) + 300;
-    const orchestrator = this.orchestrator.keypair();
     if (orchestrator) {
       try {
         await this.registry.submitClaimTask(orchestrator, taskId, body.agent_handle, deadline);
@@ -343,37 +399,45 @@ export class HireController {
       }
     }
 
-    if (body.link_task_id) {
-      const existing = await this.records.load(body.link_task_id, wallet);
-      if (!existing) throw new HttpError(404, "Task not found or you don't own it");
+    if (body.link_task_id && linked) {
       await this.store.updateTask(body.link_task_id, { escrow_tx: txHash });
+      await this.records.update(body.link_task_id, { escrow_task_id: deposit.taskId, escrow_verified: escrowVerified });
       return {
         task_id: body.link_task_id,
         escrow_tx: txHash,
-        deadline_unix: 'deadline_unix' in existing ? existing.deadline_unix : deadline,
+        deadline_unix: 'deadline_unix' in linked ? linked.deadline_unix : deadline,
       };
     }
 
-    await this.records.save(taskId, {
-      task_id: taskId,
-      wallet_address: wallet,
-      agent_handle: body.agent_handle,
-      agent_capabilities: tool?.capabilities ?? [],
-      task: body.task,
-      balance_id: null,
-      escrow_tx: txHash,
-      deadline_unix: deadline,
-      status: 'pending',
-      result: null,
-    });
+    try {
+      await this.records.save(taskId, {
+        task_id: taskId,
+        wallet_address: wallet,
+        agent_handle: body.agent_handle,
+        agent_capabilities: tool?.capabilities ?? [],
+        task: body.task,
+        balance_id: null,
+        escrow_tx: txHash,
+        deadline_unix: deadline,
+        status: 'pending',
+        result: null,
+        escrow_task_id: deposit.taskId,
+        escrow_verified: escrowVerified,
+      });
+    } catch (error) {
+      if (error instanceof TaskConflictError) throw new HttpError(409, 'Task id already in use');
+      throw error;
+    }
     return { task_id: taskId, escrow_tx: txHash, deadline_unix: deadline };
   }
 
   @Get('execute/:task_id')
   @UseGuards(WalletAuthGuard)
   async execute(@Param('task_id') taskId: string, @Req() req: Request, @Res() res: Response): Promise<void> {
-    const task = await this.records.load(taskId, authWallet(req));
+    const wallet = authWallet(req);
+    const task = await this.records.load(taskId, wallet);
     if (!task) throw new HttpError(404, 'Task not found or access denied');
+    await this.escrowPayments.requireVerified(task, taskId, wallet);
     const skillId = (task.agent_handle as string | null) || null;
     const isDebate = skillId === 'adr-debate';
     const text = String(task.task ?? '');

@@ -1,4 +1,3 @@
-import { randomUUID } from 'node:crypto';
 import { Keypair } from '@stellar/stellar-sdk';
 import { afterEach, describe, expect, it } from 'vitest';
 import { PUBLIC_PATHS } from '@/marketplace/http/middlewares';
@@ -57,13 +56,14 @@ describe('link_task_id ownership', () => {
           budget_xlm: 1,
           link_task_id: 'task-b',
         },
-        { 'x-wallet-auth': walletAuthHeader(caller, randomUUID().replace(/-/g, '')) },
+        { 'x-wallet-auth': walletAuthHeader(caller, h.challenge()) },
       ),
     );
-    // In both services the ownership lookup runs after the Stellar
-    // submission (server.py:1354, hire.controller.ts submitPayment), so this
-    // garbage XDR is answered 502; the assertion is the original's.
-    expect(resp.status).not.toBe(200);
+    // The original looked up the owner after submitting (server.py:1354) and
+    // answered this garbage XDR 502. The port now checks the signed
+    // transaction first: it is not an escrow deposit (400), and nothing is sent.
+    expect(resp.status).toBe(400);
+    expect(h.chain.rpcStub.sendTransaction).not.toHaveBeenCalled();
   });
 });
 

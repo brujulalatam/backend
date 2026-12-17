@@ -78,6 +78,11 @@ export class SessionTokens {
     return new SessionTokens(loadSessionSecret(env), Number.parseInt(ttlRaw, 10));
   }
 
+  /** A key for another purpose (e.g. sign-in challenges), derived from the session secret. */
+  deriveKey(purpose: string): Buffer {
+    return createHmac('sha256', this.secret).update(`brujula-derived-key\n${purpose}`).digest();
+  }
+
   /** Issue a JWT bound to `publicKey`. Returns the token and its lifetime in seconds. */
   issue(publicKey: string, ttlSeconds?: number): { token: string; expiresIn: number } {
     const ttl = ttlSeconds ?? this.defaultTtlSeconds;

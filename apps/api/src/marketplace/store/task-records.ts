@@ -36,16 +36,29 @@ function parseExtras(blob: unknown): Record<string, unknown> | null {
   }
 }
 
+/** A new task was saved under an id that is already taken. */
+export class TaskConflictError extends Error {
+  constructor(readonly taskId: string) {
+    super(`task id already in use: ${taskId}`);
+  }
+}
+
 @Injectable()
 export class TaskRecords {
   constructor(private readonly store: TaskStore) {}
 
-  /** Create a task from an arbitrary object; keys that are not columns go to `result_json`. */
+  /**
+   * Create a task from an arbitrary object; keys that are not columns go to
+   * `result_json`. Insert-only: when the id is already taken it throws
+   * `TaskConflictError` and leaves the existing task untouched. (The original
+   * inserted with ON CONFLICT DO NOTHING and then rewrote `result_json`
+   * anyway, so a second save with someone else's id replaced their extras.)
+   */
   async save(taskId: string, data: Record<string, unknown>): Promise<TaskRecord | null> {
     const extras: Record<string, unknown> = {};
     for (const [key, value] of Object.entries(data)) if (!TASK_STORE_COLUMNS.has(key)) extras[key] = value;
     const taskText = 'task' in data ? data.task : 'task_text' in data ? data.task_text : '';
-    await this.store.createTask({
+    const inserted = await this.store.insertTask({
       taskId,
       walletAddress: (data.wallet_address as string | undefined) ?? '',
       agentHandle: (data.agent_handle as string | undefined) ?? '',
@@ -54,6 +67,7 @@ export class TaskRecords {
       deadlineUnix: (data.deadline_unix as number | undefined) ?? 0,
       status: (data.status as string | undefined) ?? 'pending',
     });
+    if (!inserted) throw new TaskConflictError(taskId);
     if (Object.keys(extras).length) await this.store.updateTask(taskId, { result_json: pyJsonDumps(extras) });
     return this.load(taskId);
   }

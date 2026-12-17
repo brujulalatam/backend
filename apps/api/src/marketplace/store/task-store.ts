@@ -78,6 +78,23 @@ function numbered(sql: string): string {
   return sql.replace(/\?/g, () => `$${++index}`);
 }
 
+export interface NewTask {
+  taskId: string;
+  walletAddress?: string;
+  agentHandle?: string;
+  taskText?: string;
+  escrowTx?: string;
+  deadlineUnix?: number;
+  status?: string;
+}
+
+/**
+ * Prefixes of claims in `nonces` that must outlive the 5-minute cleanup: a
+ * verified x402 payment and an escrow consumed by a paid call stay used for
+ * good. Plain nonces (wallet-auth challenges) expire with their challenge.
+ */
+export const PERMANENT_CLAIM_PREFIXES = ['x402-payment:', 'escrow-task:'] as const;
+
 @Injectable()
 export class TaskStore {
   constructor(@Inject(PG_POOL) private readonly pool: Pool) {}
@@ -107,16 +124,17 @@ export class TaskStore {
     return result.rows.map((row) => normaliseRow(row));
   }
 
-  async createTask(input: {
-    taskId: string;
-    walletAddress?: string;
-    agentHandle?: string;
-    taskText?: string;
-    escrowTx?: string;
-    deadlineUnix?: number;
-    status?: string;
-  }): Promise<TaskRow | null> {
-    await this.execute(
+  async createTask(input: NewTask): Promise<TaskRow | null> {
+    await this.insertTask(input);
+    return this.getTask(input.taskId);
+  }
+
+  /**
+   * Insert a task only when its id is free. Returns false, and changes
+   * nothing, when a task with that id already exists (whoever owns it).
+   */
+  async insertTask(input: NewTask): Promise<boolean> {
+    const count = await this.execute(
       `INSERT INTO tasks (task_id, wallet_address, agent_handle, task_text,
          escrow_tx, deadline_unix, status, created_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -131,7 +149,7 @@ export class TaskStore {
         nowSeconds(),
       ],
     );
-    return this.getTask(input.taskId);
+    return count > 0;
   }
 
   async getTask(taskId: string, walletAddress?: string | null): Promise<TaskRow | null> {
@@ -310,7 +328,16 @@ export class TaskStore {
 
   /** Delete nonces older than `ttl` seconds. Returns how many were deleted. */
   async cleanupNonces(ttl = 300): Promise<number> {
-    return this.execute('DELETE FROM nonces WHERE seen_at < ?', [nowSeconds() - ttl]);
+    const keep = PERMANENT_CLAIM_PREFIXES.map(() => ' AND nonce NOT LIKE ?').join('');
+    return this.execute(`DELETE FROM nonces WHERE seen_at < ?${keep}`, [
+      nowSeconds() - ttl,
+      ...PERMANENT_CLAIM_PREFIXES.map((prefix) => `${prefix}%`),
+    ]);
+  }
+
+  /** Atomically mark an escrow task id as consumed by a paid call. False when it already was. */
+  async claimEscrowTask(taskId: string): Promise<boolean> {
+    return this.claimNonce(`escrow-task:${taskId}`);
   }
 
   /** `UPDATE tasks SET wallet_address = ? WHERE task_id = ?` (the link-escrow backfill). */

@@ -27,6 +27,7 @@ import { Orchestrator } from '@/marketplace/stellar/orchestrator';
 import { stroopsToXlm, ToolRegistry } from '@/marketplace/stellar/tool-registry';
 import { TaskRecords } from '@/marketplace/store/task-records';
 import { buildExecutionPlan, composeTeam, decomposeTask, estimateTeamCost } from '@/marketplace/team/team';
+import { EscrowPayments } from '@/marketplace/x402/escrow-payments';
 
 /**
  * Multi-agent hires: compose a team for a set of capabilities, run its
@@ -57,6 +58,7 @@ export class TeamController {
     private readonly orchestrator: Orchestrator,
     private readonly mcp: McpClient,
     private readonly limiter: RateLimiter,
+    private readonly escrowPayments: EscrowPayments,
     @Inject(MARKETPLACE_SETTINGS) private readonly settings: MarketplaceSettings,
   ) {}
 
@@ -151,8 +153,10 @@ export class TeamController {
   @Get('execute-team/:task_id')
   @UseGuards(WalletAuthGuard)
   async executeTeam(@Param('task_id') taskId: string, @Req() req: Request, @Res() res: Response): Promise<void> {
-    const task = await this.records.load(taskId, authWallet(req));
+    const wallet = authWallet(req);
+    const task = await this.records.load(taskId, wallet);
     if (!task || !pyTruthy(task.is_team)) throw new HttpError(404, 'Team task not found or access denied');
+    await this.escrowPayments.requireVerified(task, taskId, wallet);
 
     startSse(res);
     try {

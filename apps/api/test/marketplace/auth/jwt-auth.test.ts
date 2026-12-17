@@ -1,5 +1,4 @@
 import { Keypair } from '@stellar/stellar-sdk';
-import { randomBytes } from 'node:crypto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { SESSION_TOKENS, SessionTokens } from '@/marketplace/auth/session-tokens';
 import { createMarketplaceApp, type Harness, walletAuthHeader } from '@test/marketplace/support/app';
@@ -86,7 +85,7 @@ describe('legacy X-Wallet-Auth coexists with Bearer', () => {
   it('still accepts X-Wallet-Auth (Format 1 signature)', async () => {
     h = await createMarketplaceApp({ env: SECRET_ENV });
     const kp = Keypair.random();
-    const challenge = 'test-coexist-challenge-' + randomBytes(8).toString('hex');
+    const challenge = h.challenge();
     // The original signed the raw challenge bytes. Since SEP-53 was adopted
     // (wallet_auth.py:69, commit f084a22) the Python server itself answers
     // that with 403 "Invalid wallet signature", so the Python test no longer

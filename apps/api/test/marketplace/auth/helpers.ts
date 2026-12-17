@@ -3,12 +3,18 @@ import { Test } from '@nestjs/testing';
 import { PG_POOL } from '@brujula/database';
 import { type Keypair, type Transaction, TransactionBuilder } from '@stellar/stellar-sdk';
 import { expect, vi } from 'vitest';
+import { SESSION_TOKENS, SessionTokens } from '@/marketplace/auth/session-tokens';
+import { WalletAuthService } from '@/marketplace/auth/wallet-auth.service';
 import { sep53Digest } from '@/marketplace/auth/wallet-signature';
 import { loadMarketplaceSettings, MARKETPLACE_SETTINGS, type MarketplaceSettings } from '@/marketplace/config/settings';
 import { DetailExceptionFilter } from '@/marketplace/http/detail-exception.filter';
 import { X402Gate, X402Guard } from '@/marketplace/http/guards';
 import { StellarChain } from '@/marketplace/stellar/chain';
+import { EscrowClient } from '@/marketplace/stellar/escrow';
+import { Orchestrator } from '@/marketplace/stellar/orchestrator';
+import { TaskRecords } from '@/marketplace/store/task-records';
 import { TaskStore } from '@/marketplace/store/task-store';
+import { EscrowPayments } from '@/marketplace/x402/escrow-payments';
 import { Estimates } from '@/marketplace/x402/estimates';
 import { X402Service } from '@/marketplace/x402/x402.service';
 import { BASE_ENV, FakeChain, type Harness } from '@test/marketplace/support/app';
@@ -88,6 +94,8 @@ export interface PaidApp {
   settings: MarketplaceSettings;
   x402: X402Service;
   request: (path: string, init?: RequestInit) => Promise<Response>;
+  /** A session JWT for `publicKey`: a paid request must come from the paying wallet. */
+  bearer: (publicKey: string) => string;
   close: () => Promise<void>;
 }
 
@@ -108,7 +116,13 @@ export async function createPaidApp(env: Record<string, string | undefined> = {}
       { provide: PG_POOL, useValue: memPool() },
       // No route here has an estimator, so the gate never calls it.
       { provide: Estimates, useValue: {} },
+      { provide: SESSION_TOKENS, useValue: new SessionTokens('x402-middleware-test-secret-0123456789abcdef') },
       TaskStore,
+      TaskRecords,
+      EscrowClient,
+      Orchestrator,
+      EscrowPayments,
+      WalletAuthService,
       X402Service,
       X402Guard,
     ],
@@ -122,6 +136,7 @@ export async function createPaidApp(env: Record<string, string | undefined> = {}
     settings,
     x402: app.get(X402Service),
     request: (path, init) => globalThis.fetch(`${url}${path}`, init),
+    bearer: (publicKey) => app.get<SessionTokens>(SESSION_TOKENS).issue(publicKey).token,
     close: async () => {
       await app.close();
       vi.restoreAllMocks();

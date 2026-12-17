@@ -10,8 +10,9 @@ import {
   TransactionBuilder,
 } from '@stellar/stellar-sdk';
 import type { Request } from 'express';
-import { errorWithType, nowSeconds, pyHead, pyStrip, uuidHex } from '@/marketplace/common/py';
+import { errorWithType, nowSeconds, pyHead, pyStrip } from '@/marketplace/common/py';
 import { MARKETPLACE_SETTINGS, type MarketplaceSettings } from '@/marketplace/config/settings';
+import { CHALLENGE_TTL_SECONDS } from '@/marketplace/auth/challenges';
 import { SESSION_TOKENS, type SessionTokens } from '@/marketplace/auth/session-tokens';
 import { WalletAuthService } from '@/marketplace/auth/wallet-auth.service';
 import { DetailExceptionFilter } from '@/marketplace/http/detail-exception.filter';
@@ -92,7 +93,7 @@ export class AccountController {
 
   @Get('auth/challenge')
   challenge(): Record<string, unknown> {
-    return { challenge: uuidHex(), expires_in: 300 };
+    return { challenge: this.walletAuth.challenges.issue('', 'message'), expires_in: CHALLENGE_TTL_SECONDS };
   }
 
   /** The challenge as an unsigned transaction (memo + `manage_data`), for wallets that only sign transactions. */
@@ -100,9 +101,11 @@ export class AccountController {
   async challengeTx(@Query('public_key') publicKeyParam: unknown): Promise<Record<string, unknown>> {
     const publicKey =
       publicKeyParam === undefined ? '' : Array.isArray(publicKeyParam) ? String(publicKeyParam.at(-1)) : String(publicKeyParam);
-    const nonce = uuidHex().slice(0, 28); // 28 bytes: the memo text limit
+    const validKey = Boolean(publicKey && publicKey.startsWith('G') && publicKey.length === 56);
+    // 28 characters: the memo text limit. Bound to the key it was asked for.
+    const nonce = this.walletAuth.challenges.issue(validKey ? publicKey : '', 'memo');
     let source: Account;
-    if (publicKey && publicKey.startsWith('G') && publicKey.length === 56) {
+    if (validKey) {
       try {
         source = await this.chain.rpc().getAccount(publicKey);
       } catch {
@@ -116,7 +119,7 @@ export class AccountController {
       .addMemo(Memo.text(nonce))
       .setTimeout(300)
       .build();
-    return { challenge: nonce, unsigned_xdr: tx.toXDR(), expires_in: 300 };
+    return { challenge: nonce, unsigned_xdr: tx.toXDR(), expires_in: CHALLENGE_TTL_SECONDS };
   }
 
   /** Exchange a signed challenge for a session JWT. */

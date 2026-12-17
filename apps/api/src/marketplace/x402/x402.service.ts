@@ -32,9 +32,33 @@ export interface VerificationResult {
 
 export interface PaymentContext {
   escrowTaskId: string;
+  /** The payer the verification reported (the account the funds came from), or "". */
   walletAddress: string;
+  /** The wallet that authenticated the request (Bearer session or X-Wallet-Auth), or "". */
+  callerWallet: string;
   txHash: string;
   paymentResponse: string;
+}
+
+/** A verified payment, before its nonce is claimed: what `GateOptions.beforeClaim` checks. */
+export interface VerifiedPayment {
+  escrowTaskId: string;
+  walletAddress: string;
+  callerWallet: string;
+  txHash: string;
+  /** The amount the caller was quoted (the budget ceiling when an estimator ran), in USDC. */
+  quotedMinimum: string;
+}
+
+export interface GateOptions {
+  /**
+   * The authenticated wallet of the caller. When set, a payment whose payer
+   * is a different wallet is refused before its nonce is claimed, so a copied
+   * PAYMENT-SIGNATURE can neither be used nor burnt by someone else.
+   */
+  callerWallet?: string | null;
+  /** Extra checks on a verified payment, run before its nonce is claimed. Throw `HttpError` to refuse. */
+  beforeClaim?: (payment: VerifiedPayment) => Promise<void>;
 }
 
 interface HorizonOperation {
@@ -203,6 +227,7 @@ export class X402Service {
     priceUsdc: string,
     payTo: string,
     estimate: (() => Promise<Estimate>) | null,
+    options: GateOptions = {},
   ): Promise<PaymentContext | null> {
     if (!this.enabled) return null;
 
@@ -252,8 +277,25 @@ export class X402Service {
     if (!result.success) {
       throw new HttpError(402, 'Payment rejected', { 'PAYMENT-REQUIRED': paymentRequiredB64 });
     }
+    const payer = String(result.wallet_address ?? '');
+    const callerWallet = options.callerWallet ?? '';
+    if (callerWallet && !payer) throw new HttpError(403, 'Payment verification did not identify the paying wallet');
+    if (callerWallet && payer !== callerWallet) {
+      throw new HttpError(403, 'Payment was made by a different wallet than the authenticated one');
+    }
+    const escrowTaskId = sigData ? String(sigData.task_id ?? '') : '';
+    await options.beforeClaim?.({
+      escrowTaskId,
+      walletAddress: payer,
+      callerWallet,
+      txHash: String(result.txHash ?? ''),
+      quotedMinimum,
+    });
+    // Payment nonces are kept for good (the 5-minute cleanup skips this
+    // prefix): the original pruned them with the challenge nonces, so the
+    // same transaction verified again once it was five minutes old.
     const nonce = result.nonce;
-    if (nonce && !(await this.store.claimNonce(String(nonce)))) {
+    if (nonce && !(await this.store.claimNonce(`x402-payment:${String(nonce)}`))) {
       throw new HttpError(403, 'Replay detected');
     }
     const paymentResponse = Buffer.from(
@@ -261,8 +303,9 @@ export class X402Service {
       'utf8',
     ).toString('base64');
     return {
-      escrowTaskId: sigData ? String(sigData.task_id ?? '') : '',
-      walletAddress: String(result.wallet_address ?? ''),
+      escrowTaskId,
+      walletAddress: payer,
+      callerWallet,
       txHash: String(result.txHash ?? ''),
       paymentResponse,
     };

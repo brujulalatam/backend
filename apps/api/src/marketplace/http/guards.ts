@@ -4,6 +4,7 @@ import type { Request, Response } from 'express';
 import { MARKETPLACE_SETTINGS, type MarketplaceSettings } from '@/marketplace/config/settings';
 import { stateOf } from '@/marketplace/http/request-context';
 import { WalletAuthService } from '@/marketplace/auth/wallet-auth.service';
+import { EscrowPayments } from '@/marketplace/x402/escrow-payments';
 import { Estimates, type EstimateKind } from '@/marketplace/x402/estimates';
 import { X402Service } from '@/marketplace/x402/x402.service';
 
@@ -17,6 +18,13 @@ import { X402Service } from '@/marketplace/x402/x402.service';
 export interface X402Options {
   price: string;
   estimate?: EstimateKind;
+  /**
+   * The route settles or refunds the escrow named by the PAYMENT-SIGNATURE
+   * `task_id`: check that escrow and claim it once (see `EscrowPayments`).
+   * `minDeadlineSeconds` is how far away its deadline must be, enough for the
+   * work and the settlement to finish before the caller could refund it.
+   */
+  escrow?: { minDeadlineSeconds: number };
 }
 
 export const X402_GATE = 'marketplace:x402';
@@ -28,6 +36,8 @@ export class X402Guard implements CanActivate {
     private readonly reflector: Reflector,
     private readonly x402: X402Service,
     private readonly estimates: Estimates,
+    private readonly auth: WalletAuthService,
+    private readonly escrowPayments: EscrowPayments,
     @Inject(MARKETPLACE_SETTINGS) private readonly settings: MarketplaceSettings,
   ) {}
 
@@ -41,7 +51,18 @@ export class X402Guard implements CanActivate {
     const estimate = options.estimate
       ? () => this.estimates.estimate(options.estimate as EstimateKind, req.body)
       : null;
-    const payment = await this.x402.gate(req.header('payment-signature'), options.price, payTo, estimate);
+    const signature = req.header('payment-signature');
+    // A payment is only accepted from the wallet that made it: the caller
+    // proves it with a session or a signed challenge before the payment is
+    // verified (the 402 quote, without a signature, stays open to anyone).
+    const callerWallet = this.x402.enabled && signature ? await this.auth.authenticate(req) : null;
+    const escrow = options.escrow;
+    const payment = await this.x402.gate(signature, options.price, payTo, estimate, {
+      callerWallet,
+      beforeClaim: escrow ? (verified) => this.escrowPayments.check(verified, escrow.minDeadlineSeconds) : undefined,
+    });
+    if (payment && escrow) await this.escrowPayments.claim(payment.escrowTaskId);
+    if (payment && !escrow) payment.escrowTaskId = '';
     stateOf(req).payment = payment;
     if (payment) res.setHeader('PAYMENT-RESPONSE', payment.paymentResponse);
     return true;

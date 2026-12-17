@@ -1,8 +1,10 @@
 import { randomUUID } from 'node:crypto';
-import { Keypair, TransactionBuilder } from '@stellar/stellar-sdk';
+import { Keypair } from '@stellar/stellar-sdk';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { EscrowClient } from '@/marketplace/stellar/escrow';
 import { TaskRecords } from '@/marketplace/store/task-records';
 import { createMarketplaceApp, type Harness, postJson } from '@test/marketplace/support/app';
+import { openEscrow, signedDeposit } from '@test/marketplace/support/deposit';
 
 /**
  * Port of agent/tests/test_link_escrow.py: submit-payment with
@@ -17,9 +19,10 @@ import { createMarketplaceApp, type Harness, postJson } from '@test/marketplace/
  *   task bound to the caller (server.py:1355, `_load_task(..., wallet_address=wallet)`),
  *   so it answered 404; the task here is bound to the caller.
  *
- * `patch("server.SorobanServer")` becomes the RPC stub and
- * `patch("server.stellar_sdk")` a spy on `TransactionBuilder.fromXDR`, so
- * the body still carries the placeholder `FAKE_XDR`.
+ * `patch("server.SorobanServer")` becomes the RPC stub. The original sent a
+ * placeholder `FAKE_XDR`; submit-payment now checks that the signed
+ * transaction is the caller's own escrow deposit before sending it, so the
+ * body carries a real signed `create_escrow` from the caller.
  */
 let h: Harness | undefined;
 afterEach(async () => {
@@ -31,7 +34,8 @@ describe('link_task_id', () => {
   it('updates the existing task', async () => {
     h = await createMarketplaceApp({ env: { X402_ENABLED: 'false', ORCHESTRATOR_SECRET_KEY: undefined } });
     h.mockRegistry([{ handle: 'test-agent', agent: 'GTEST', capabilities: ['research'], rate_stroops: 1_000_000 }]);
-    const wallet = Keypair.random().publicKey();
+    const walletKp = Keypair.random();
+    const wallet = walletKp.publicKey();
 
     // Pre-create a team task (as the hire-team flow does).
     const records = h.app.get(TaskRecords);
@@ -52,13 +56,21 @@ describe('link_task_id', () => {
 
     h.chain.rpcStub.sendTransaction.mockResolvedValue({ hash: 'fake_tx_hash', status: 'PENDING' });
     h.chain.rpcStub.getTransaction.mockResolvedValue({ status: 'SUCCESS' });
-    vi.spyOn(TransactionBuilder, 'fromXDR').mockReturnValue({} as ReturnType<typeof TransactionBuilder.fromXDR>);
+    const depositTaskId = `x402-${randomUUID().replace(/-/g, '').slice(0, 12)}`;
+    vi.spyOn(h.app.get(EscrowClient), 'getEscrowStatus').mockResolvedValue(openEscrow(depositTaskId, wallet, 'GTEST'));
+    const signedXdr = signedDeposit({
+      signer: walletKp,
+      passphrase: h.settings.stellar.passphrase,
+      contract: String(h.settings.x402.escrowContract),
+      taskId: depositTaskId,
+      agent: Keypair.random().publicKey(),
+    });
 
     const resp = await h.request(
       '/api/submit-payment',
       postJson(
         {
-          signed_xdr: 'FAKE_XDR',
+          signed_xdr: signedXdr,
           agent_handle: 'test-agent',
           task: 'team test',
           budget_xlm: 10.0,
@@ -77,5 +89,7 @@ describe('link_task_id', () => {
 
     const updated = await records.load(teamTaskId);
     expect(updated?.escrow_tx).toBe('fake_tx_hash');
+    expect(updated?.escrow_task_id).toBe(depositTaskId);
+    expect(updated?.escrow_verified).toBe(true);
   });
 });

@@ -28,6 +28,7 @@ import { Orchestrator } from '@/marketplace/stellar/orchestrator';
 import { ToolRegistry } from '@/marketplace/stellar/tool-registry';
 import { TaskRecords } from '@/marketplace/store/task-records';
 import { TaskStore } from '@/marketplace/store/task-store';
+import { EscrowPayments } from '@/marketplace/x402/escrow-payments';
 import { Estimates } from '@/marketplace/x402/estimates';
 import { X402Service } from '@/marketplace/x402/x402.service';
 
@@ -66,6 +67,7 @@ export const MARKETPLACE_CONTROLLERS = [
     Identity8004,
     StellarAccounts,
     X402Service,
+    EscrowPayments,
     Estimates,
     McpClient,
     KnowledgeService,

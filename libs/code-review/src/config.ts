@@ -14,7 +14,10 @@ export interface CodeReviewConfig {
   dashboardUrl: string;
   /** `API_PUBLIC_URL`: this API's public origin, for the OAuth callback URL and secure cookies. */
   publicUrl: string;
-  /** `STELLAR_*`: read-only access to the PR-state contract, to check report records. Null: no ledger. */
+  /**
+   * `CODE_REVIEW_STELLAR_*`: read-only access to Lyzard's PR-state contract, to check report records. Null: no
+   * ledger. Prefixed because the marketplace's `STELLAR_*` settings may name a different network.
+   */
   ledger: { network: 'testnet' | 'mainnet'; rpcUrl: string; contractId: string } | null;
 }
 
@@ -30,9 +33,9 @@ const origin = (value: string | null, fallback: string): string => (value ?? fal
 export function loadCodeReviewConfig(env: NodeJS.ProcessEnv = process.env): CodeReviewConfig {
   const clientId = text(env.GITHUB_CLIENT_ID);
   const clientSecret = text(env.GITHUB_CLIENT_SECRET);
-  const network = env.STELLAR_NETWORK?.trim() === 'mainnet' ? 'mainnet' : 'testnet';
-  const contractId = text(env.STELLAR_CONTRACT_ID);
-  const rpcUrl = text(env.STELLAR_RPC_URL) ?? DEFAULT_RPC_URLS[network] ?? null;
+  const network = env.CODE_REVIEW_STELLAR_NETWORK?.trim() === 'mainnet' ? 'mainnet' : 'testnet';
+  const contractId = text(env.CODE_REVIEW_STELLAR_CONTRACT_ID);
+  const rpcUrl = text(env.CODE_REVIEW_STELLAR_RPC_URL) ?? DEFAULT_RPC_URLS[network] ?? null;
   return {
     webhookSecret: text(env.GITHUB_WEBHOOK_SECRET),
     botApiKey: text(env.BOT_API_KEY),

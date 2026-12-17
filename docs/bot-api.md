@@ -285,7 +285,7 @@ Set `CODE_REVIEW_SCHEDULER=off` to disable the timers, for example in tests.
 | `CODE_REVIEW_SESSION_SECRET` | encrypts GitHub tokens at rest and seals the OAuth state cookie |
 | `DASHBOARD_URL` | where sign-in redirects to, e.g. `https://app.agentbrujula.com` |
 | `API_PUBLIC_URL` | the OAuth callback base, e.g. `https://api.agentbrujula.com` |
-| `STELLAR_NETWORK`, `STELLAR_RPC_URL`, `STELLAR_CONTRACT_ID` | read-only report record checks, no secret |
+| `CODE_REVIEW_STELLAR_NETWORK`, `CODE_REVIEW_STELLAR_RPC_URL`, `CODE_REVIEW_STELLAR_CONTRACT_ID` | read-only report record checks, no secret (prefixed so they never clash with the marketplace's `STELLAR_*`) |
 
 A missing variable turns off only its routes, which answer 503 `not-configured`, and a warning is logged at
 startup.

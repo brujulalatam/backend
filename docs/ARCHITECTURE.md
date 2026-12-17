@@ -73,14 +73,22 @@ from Lyzard's existing types (`src/web/github.ts` `WebUser`/`WebRepo`/`WebPull`,
 
 GitHub sign-in (the GitHub App's OAuth client lives in the backend):
 
-1. `GET /v1/code-review/auth/github?returnTo=/code-review/...` → 302 to GitHub's authorize URL (state in a
-   short-lived httpOnly cookie on the API host). `returnTo` must be a local dashboard path.
+0. The dashboard's `/code-review/auth/start?returnTo=...` creates a random nonce (32 bytes, base64url), keeps it in
+   its own httpOnly cookie `brujula_cr_nonce` and redirects to step 1 with it. This binds the sign-in to the browser
+   that started it, so a ticket link cannot be handed to someone else (login CSRF).
+1. `GET /v1/code-review/auth/github?returnTo=/code-review/...&nonce=<nonce>` → 302 to GitHub's authorize URL
+   (state and sha256(nonce) in a short-lived sealed httpOnly cookie on the API host). `returnTo` must be a local
+   dashboard path; a missing or short nonce answers 400 `invalid-nonce`.
 2. `GET /v1/code-review/auth/github/callback` → exchanges the code, stores the session (GitHub user token
-   encrypted at rest) and 303-redirects to `${DASHBOARD_URL}/code-review/auth/complete?ticket=<one-time ticket>&returnTo=...`.
+   encrypted at rest) and a one-time ticket bound to the nonce hash, and 303-redirects to
+   `${DASHBOARD_URL}/code-review/auth/complete?ticket=<one-time ticket>&returnTo=...`.
    On failure it redirects to `${DASHBOARD_URL}/code-review?notice=sign-in-failed`.
-3. The dashboard server calls `POST /v1/code-review/auth/ticket` `{ "ticket": "..." }` → `{ "token": "...",
-   "expiresAt": "<ISO>", "user": WebUser }` (ticket valid once, 60 s) and stores `token` in its own httpOnly cookie.
-4. `POST /v1/code-review/auth/logout` revokes the session.
+3. The dashboard server calls `POST /v1/code-review/auth/ticket` `{ "ticket": "...", "nonce": "<from its cookie>" }`
+   → `{ "token": "...", "expiresAt": "<ISO>", "user": WebUser }` (ticket valid once, 60 s; a nonce mismatch uses
+   the ticket up and answers 400 `invalid-ticket`) and stores `token` in its own httpOnly cookie.
+4. `POST /v1/code-review/auth/logout` revokes the session (204).
+
+The full shapes are in `docs/bot-api.md`, appendix "Contract B shapes".
 
 Data:
 

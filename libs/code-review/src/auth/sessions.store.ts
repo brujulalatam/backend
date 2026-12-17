@@ -1,7 +1,7 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { PG_POOL } from '@brujula/database';
 import type { Pool } from 'pg';
-import { type SessionKeys, decrypt, encrypt, hashToken, randomToken } from '@/auth/crypto';
+import { type SessionKeys, decrypt, encrypt, hashToken, randomToken, safeEqual } from '@/auth/crypto';
 import type { WebUser } from '@/types';
 
 /** Sessions last as long as the GitHub token, and never more than this (Lyzard's limit). */
@@ -23,6 +23,12 @@ export interface RedeemedTicket {
   user: WebUser;
 }
 
+/**
+ * `redeemed`, or why not: `unknown` (no such ticket, already used or expired) or `wrong-nonce` (the
+ * ticket exists but was not started by this browser; it is used up and its session revoked).
+ */
+export type RedeemOutcome = ({ status: 'redeemed' } & RedeemedTicket) | { status: 'unknown' } | { status: 'wrong-nonce' };
+
 /** Session length for a GitHub token that expires in `expiresIn` seconds (null: GitHub did not say). */
 export function sessionSeconds(expiresIn: number | null): number {
   return Math.min(MAX_SESSION_SECONDS, Math.max(60, (expiresIn ?? MAX_SESSION_SECONDS) - 60));
@@ -36,8 +42,11 @@ export function sessionSeconds(expiresIn: number | null): number {
 export class SessionsStore {
   constructor(@Inject(PG_POOL) private readonly pool: Pool) {}
 
-  /** Stores a new session and returns the one-time ticket the dashboard redeems for its token. */
-  async create(user: WebUser, githubToken: string, ttlSeconds: number, keys: SessionKeys): Promise<string> {
+  /**
+   * Stores a new session and returns the one-time ticket the dashboard redeems for its token. The ticket
+   * only works with the nonce whose SHA-256 is `nonceHash` (the browser that started sign-in has it).
+   */
+  async create(user: WebUser, githubToken: string, ttlSeconds: number, keys: SessionKeys, nonceHash: string): Promise<string> {
     const id = randomToken(16);
     const ticket = randomToken(32);
     const client = await this.pool.connect();
@@ -49,8 +58,8 @@ export class SessionsStore {
         [id, user.id, user.login, JSON.stringify(user), encrypt(githubToken, keys.tokens), ttlSeconds],
       );
       await client.query(
-        `INSERT INTO code_review_tickets (ticket_hash, session_id, expires_at) VALUES ($1, $2, now() + make_interval(secs => $3))`,
-        [hashToken(ticket), id, TICKET_SECONDS],
+        `INSERT INTO code_review_tickets (ticket_hash, session_id, nonce_hash, expires_at) VALUES ($1, $2, $3, now() + make_interval(secs => $4))`,
+        [hashToken(ticket), id, nonceHash, TICKET_SECONDS],
       );
       await client.query('COMMIT');
     } catch (error) {
@@ -62,24 +71,32 @@ export class SessionsStore {
     return ticket;
   }
 
-  /** Trades a ticket for the session's bearer token. A ticket works once; null when used, expired or unknown. */
-  async redeem(ticket: string): Promise<RedeemedTicket | null> {
-    const used = await this.pool.query<{ session_id: string }>(
+  /**
+   * Trades a ticket for the session's bearer token. A ticket works once, and only with the nonce of the
+   * browser that started sign-in: a ticket sent with another nonce is used up and its session revoked,
+   * so a sign-in link an attacker started for their own account cannot sign a victim in.
+   */
+  async redeem(ticket: string, nonce: string): Promise<RedeemOutcome> {
+    const used = await this.pool.query<{ session_id: string; nonce_hash: string }>(
       `UPDATE code_review_tickets SET used_at = now()
-       WHERE ticket_hash = $1 AND used_at IS NULL AND expires_at > now() RETURNING session_id`,
+       WHERE ticket_hash = $1 AND used_at IS NULL AND expires_at > now() RETURNING session_id, nonce_hash`,
       [hashToken(ticket)],
     );
-    const sessionId = used.rows[0]?.session_id;
-    if (!sessionId) return null;
+    const row = used.rows[0];
+    if (!row) return { status: 'unknown' };
+    if (!safeEqual(row.nonce_hash, hashToken(nonce))) {
+      await this.revoke(row.session_id);
+      return { status: 'wrong-nonce' };
+    }
     const token = randomToken(32);
     const session = await this.pool.query<{ user_json: WebUser; expires_at: Date }>(
       `UPDATE code_review_sessions SET token_hash = $2
        WHERE id = $1 AND token_hash IS NULL AND revoked_at IS NULL AND expires_at > now()
        RETURNING user_json, expires_at`,
-      [sessionId, hashToken(token)],
+      [row.session_id, hashToken(token)],
     );
-    const row = session.rows[0];
-    return row ? { token, expiresAt: row.expires_at.toISOString(), user: row.user_json } : null;
+    const live = session.rows[0];
+    return live ? { status: 'redeemed', token, expiresAt: live.expires_at.toISOString(), user: live.user_json } : { status: 'unknown' };
   }
 
   /** The live session of a bearer token, or null. */

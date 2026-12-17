@@ -128,5 +128,14 @@ export const codeReviewMigrations: MigrationSet = {
         );
       `,
     },
+    {
+      // Sign-in tickets are bound to the browser that started sign-in (login CSRF): only the holder of
+      // the nonce whose SHA-256 is stored here can redeem one. Tickets live 60 s, so old ones just go.
+      name: '0002_ticket_nonce',
+      sql: `
+        DELETE FROM code_review_tickets;
+        ALTER TABLE code_review_tickets ADD COLUMN nonce_hash TEXT NOT NULL;
+      `,
+    },
   ],
 };

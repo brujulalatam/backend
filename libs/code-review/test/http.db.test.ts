@@ -105,7 +105,7 @@ describe.skipIf(!TEST_DATABASE_URL)('HTTP routes (Postgres)', () => {
 
   it('answers 401 on dashboard routes without a session, and for a used ticket', async () => {
     expect((await fetch(`${base}/v1/code-review/me`)).status).toBe(401);
-    const ticket = await fetch(`${base}/v1/code-review/auth/ticket`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ticket: 'nope' }) });
+    const ticket = await fetch(`${base}/v1/code-review/auth/ticket`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ticket: 'nope', nonce: 'x' }) });
     // Sign-in is not configured in this test (no OAuth client): the route says so.
     expect([401, 503]).toContain(ticket.status);
   });

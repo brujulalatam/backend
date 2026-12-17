@@ -298,18 +298,34 @@ secret and `LYZARD_STATE_SECRET`. See the bot's `.env.example`.
 The routes are listed in `docs/ARCHITECTURE.md`. These are the details the dashboard needs:
 
 - **Session.**
-  - The bearer token comes from `POST /auth/ticket`. Only its SHA-256 is stored.
+  - The bearer token comes from `POST /auth/ticket` (see Sign-in below). Only its SHA-256 is stored.
   - It is valid until `expiresAt`: as long as the user's GitHub token, at most 8 h.
   - A GitHub 401 on any call ends the session, and the route answers 401 `unauthorized`.
   - Ticket redemption and the sign-in redirects are rate limited per address (30 and 20 per minute), with 429
     `rate-limited`.
-- **Sign-in.**
-  - `GET /auth/github?returnTo=/code-review/...` sets the `cr_oauth` cookie (path `/v1/code-review/auth`,
-    HttpOnly, SameSite=Lax, 10 min).
-  - An unsafe `returnTo`, such as `//evil`, `/\evil` or `/.//evil`, becomes `/code-review`.
-  - The callback 303-redirects to `${DASHBOARD_URL}/code-review/auth/complete?ticket=…&returnTo=…`, or to
-    `${DASHBOARD_URL}/code-review?notice=sign-in-failed`.
-  - `POST /auth/logout` → 204.
+- **Sign-in.** Each ticket is bound to the browser that started sign-in, against login CSRF: otherwise an
+  attacker could start sign-in with their own account and send a victim the `auth/complete?ticket=…` link.
+  1. The dashboard starts sign-in from its own route. That route generates a nonce (base64url, at least 32
+     random bytes), stores it in a dashboard-origin httpOnly cookie, and redirects to
+     `GET /auth/github?returnTo=/code-review/...&nonce=<nonce>`.
+     - A missing or weak nonce (not base64url, or shorter than 43 characters) gets 400 `invalid-nonce`.
+     - An unsafe `returnTo`, such as `//evil`, `/\evil` or `/.//evil`, becomes `/code-review`.
+  2. The API seals `{ state, returnTo, sha256(nonce) }` into the `cr_oauth` cookie (path `/v1/code-review/auth`,
+     HttpOnly, SameSite=Lax, 10 min) and redirects to GitHub.
+  3. The callback stores `sha256(nonce)` with the one-time ticket, then 303-redirects to
+     `${DASHBOARD_URL}/code-review/auth/complete?ticket=…&returnTo=…`. On failure it redirects to
+     `${DASHBOARD_URL}/code-review?notice=sign-in-failed`.
+  4. The dashboard server sends `POST /auth/ticket` with `{ "ticket": "…", "nonce": "<from its cookie>" }`.
+     The ticket is redeemed only when `sha256(nonce)` matches, compared in constant time.
+     - Success: 200 `{ token, expiresAt, user }`.
+     - Another browser's nonce: 400 `invalid-ticket`. The ticket is used up and its session revoked.
+     - Unknown, used or expired ticket: 401 `unauthorized`.
+     - Missing fields: 400 `invalid-request`.
+  5. `POST /auth/logout` → 204.
+- **Client address for rate limits.** Only `X-Real-IP` is read, falling back to the socket address. In
+  production the API listens on 127.0.0.1 behind nginx, which always overwrites `X-Real-IP` with the real
+  client address, trusting only Cloudflare's ranges through its realip module. `CF-Connecting-IP` and
+  `X-Forwarded-For` are ignored because clients can set them.
 - **`WebUser`** `{ id, login, name, avatarUrl }`.
 - **`WebRepo`** `{ installationId, owner, name, private, archived, description, defaultBranch, canWrite, htmlUrl }`.
   `canWrite` means admin, maintain or push permission.

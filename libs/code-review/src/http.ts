@@ -4,7 +4,6 @@ import type { SessionContext } from '@/auth/sessions.store';
 /** The parts of Express's request the module uses (`rawBody` comes from `NestFactory.create(..., { rawBody: true })`). */
 export interface ApiRequest extends IncomingMessage {
   rawBody?: Buffer;
-  ip?: string;
   /** Set by `SessionGuard` on the dashboard routes. */
   codeReview?: SessionContext;
 }
@@ -30,16 +29,15 @@ export function bearerToken(request: Pick<IncomingMessage, 'headers'>): string |
 }
 
 /**
- * The caller's address for rate limits: Cloudflare's header, then nginx's, then the socket. Behind the
- * VPS proxy the socket address is the proxy's own.
+ * The caller's address for rate limits: `X-Real-IP`, else the socket. In production the API listens on
+ * 127.0.0.1 behind nginx, which always overwrites `X-Real-IP` with the real client address (its realip
+ * module trusts only Cloudflare's ranges). `CF-Connecting-IP` and `X-Forwarded-For` are never read: a
+ * client can set them to anything and dodge the limits.
  */
-export function clientIp(request: Pick<ApiRequest, 'headers' | 'socket' | 'ip'>): string {
-  const header = (name: string): string | null => {
-    const value = request.headers[name];
-    const first = (Array.isArray(value) ? value[0] : value)?.split(',')[0]?.trim();
-    return first ? first : null;
-  };
-  return header('cf-connecting-ip') ?? header('x-real-ip') ?? header('x-forwarded-for') ?? request.ip ?? request.socket?.remoteAddress ?? 'unknown';
+export function clientIp(request: Pick<ApiRequest, 'headers' | 'socket'>): string {
+  const value = request.headers['x-real-ip'];
+  const realIp = (Array.isArray(value) ? value[0] : value)?.trim();
+  return realIp || request.socket?.remoteAddress || 'unknown';
 }
 
 export function parseCookies(header: string | undefined): Map<string, string> {

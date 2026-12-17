@@ -1,7 +1,7 @@
 import { Body, Controller, Get, HttpCode, Inject, Logger, Post, Query, Req, Res, UseGuards } from '@nestjs/common';
 import { z } from 'zod';
 import type { CodeReviewConfig } from '@/config';
-import { type SessionKeys, deriveSessionKeys, randomToken, safeEqual, seal, unseal } from '@/auth/crypto';
+import { type SessionKeys, deriveSessionKeys, hashToken, randomToken, safeEqual, seal, unseal } from '@/auth/crypto';
 import { RateLimiter } from '@/auth/rate-limit';
 import { safeReturnTo } from '@/auth/return-to';
 import { SessionGuard } from '@/auth/session.guard';
@@ -21,9 +21,14 @@ export const CALLBACK_PATH = '/v1/code-review/auth/github/callback';
 interface OAuthState {
   state: string;
   returnTo: string;
+  /** SHA-256 of the nonce the dashboard set in its own httpOnly cookie when it started sign-in. */
+  nonceHash: string;
 }
 
-const TicketSchema = z.object({ ticket: z.string().min(1).max(200) });
+/** At least 32 random bytes, base64url. */
+export const NONCE = /^[A-Za-z0-9_-]{43,256}$/;
+
+const TicketSchema = z.object({ ticket: z.string().min(1).max(200), nonce: z.string().min(1).max(256) });
 
 /**
  * GitHub sign-in for the dashboard (Contract B): the GitHub App's OAuth client lives here, the user's
@@ -49,12 +54,23 @@ export class CodeReviewAuthController {
     this.secure = config.publicUrl.startsWith('https:');
   }
 
-  /** 302 to GitHub's authorize page; `returnTo` must be a local dashboard path. */
+  /**
+   * 302 to GitHub's authorize page. `returnTo` must be a local dashboard path. `nonce` (base64url, at
+   * least 32 random bytes) is set by the dashboard in its own httpOnly cookie before it redirects here;
+   * the ticket this sign-in ends with only works together with it, so a sign-in link someone else
+   * started cannot sign this browser in (login CSRF).
+   */
   @Get('github')
-  start(@Query('returnTo') returnTo: string | undefined, @Req() request: ApiRequest, @Res() response: ApiResponse): void {
+  start(
+    @Query('returnTo') returnTo: string | undefined,
+    @Query('nonce') nonce: string | undefined,
+    @Req() request: ApiRequest,
+    @Res() response: ApiResponse,
+  ): void {
     this.limit(this.signInLimit, request);
     const { github, keys } = this.configured();
-    const oauth: OAuthState = { state: randomToken(24), returnTo: safeReturnTo(returnTo) };
+    if (typeof nonce !== 'string' || !NONCE.test(nonce)) throw new ApiError(400, 'invalid-nonce');
+    const oauth: OAuthState = { state: randomToken(24), returnTo: safeReturnTo(returnTo), nonceHash: hashToken(nonce) };
     response.setHeader('set-cookie', this.cookie(seal(oauth, keys.cookie, OAUTH_SECONDS), OAUTH_SECONDS));
     response.setHeader('cache-control', 'no-store');
     response.redirect(302, github.authorizeUrl(oauth.state));
@@ -75,14 +91,22 @@ export class CodeReviewAuthController {
     response.setHeader('set-cookie', this.cookie('', 0));
     response.setHeader('cache-control', 'no-store');
     const failed = `${this.config.dashboardUrl}/code-review?notice=sign-in-failed`;
-    if (!oauth || typeof code !== 'string' || typeof state !== 'string' || !code || code.length > 200 || !safeEqual(state, oauth.state)) {
+    if (
+      !oauth ||
+      typeof oauth.nonceHash !== 'string' ||
+      typeof code !== 'string' ||
+      typeof state !== 'string' ||
+      !code ||
+      code.length > 200 ||
+      !safeEqual(state, oauth.state)
+    ) {
       response.redirect(303, failed);
       return;
     }
     try {
       const grant = await github.exchangeCode(code);
       const user = await github.user(grant.token);
-      const ticket = await this.sessions.create(user, grant.token, sessionSeconds(grant.expiresIn), keys);
+      const ticket = await this.sessions.create(user, grant.token, sessionSeconds(grant.expiresIn), keys, oauth.nonceHash);
       const target = new URL(`${this.config.dashboardUrl}/code-review/auth/complete`);
       target.searchParams.set('ticket', ticket);
       target.searchParams.set('returnTo', safeReturnTo(oauth.returnTo));
@@ -94,15 +118,24 @@ export class CodeReviewAuthController {
     }
   }
 
-  /** The dashboard server trades the ticket for the session token (once, within 60 seconds). */
+  /**
+   * The dashboard server trades the ticket, with the nonce from its cookie, for the session token (once,
+   * within 60 seconds). Unknown, used or expired: 401. Another browser's nonce: 400 `invalid-ticket`,
+   * and the ticket is used up.
+   */
   @Post('ticket')
   @HttpCode(200)
   async ticket(@Body() body: unknown, @Req() request: ApiRequest): Promise<RedeemedTicket> {
     this.limit(this.ticketLimit, request);
     this.configured();
-    const redeemed = await this.sessions.redeem(parse(TicketSchema, body).ticket);
-    if (!redeemed) throw unauthorized();
-    return redeemed;
+    const { ticket, nonce } = parse(TicketSchema, body);
+    const outcome = await this.sessions.redeem(ticket, nonce);
+    if (outcome.status === 'wrong-nonce') {
+      this.logger.warn('a sign-in ticket was redeemed with another browser\'s nonce; it was revoked');
+      throw new ApiError(400, 'invalid-ticket');
+    }
+    if (outcome.status !== 'redeemed') throw unauthorized();
+    return { token: outcome.token, expiresAt: outcome.expiresAt, user: outcome.user };
   }
 
   @Post('logout')

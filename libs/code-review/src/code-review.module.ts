@@ -1,8 +1,59 @@
-import { Module } from '@nestjs/common';
+import { Logger, Module, type OnModuleInit } from '@nestjs/common';
+import { AnchorService } from '@/api/anchor.service';
+import { CodeReviewAuthController, CALLBACK_PATH } from '@/api/auth.controller';
+import { CodeReviewController } from '@/api/code-review.controller';
+import { RepositoriesService } from '@/api/repositories.service';
+import { SessionGuard } from '@/auth/session.guard';
+import { SessionsStore } from '@/auth/sessions.store';
+import { BotAuthGuard } from '@/bot/bot-auth.guard';
+import { BotController } from '@/bot/bot.controller';
+import { StateStore } from '@/bot/state.store';
+import { type CodeReviewConfig, loadCodeReviewConfig, missingSettings } from '@/config';
+import { GitHubWeb } from '@/github/web-github';
+import { StellarRecordReader } from '@/ledger/record-reader';
+import { QueueService } from '@/queue/queue.service';
+import { SchedulerService } from '@/queue/scheduler.service';
+import { ReportsStore } from '@/reports/reports.store';
+import { CODE_REVIEW_CONFIG, RECORD_READER, WEB_GITHUB } from '@/tokens';
+import { DeliveriesStore } from '@/webhooks/deliveries.store';
+import { GitHubWebhooksController } from '@/webhooks/webhooks.controller';
 
 /**
- * Lyzard's side of the backend: GitHub webhooks, the job queue the bot works from, the bot's data API and
- * the code review API the dashboard uses. Placeholder until the module is implemented.
+ * Lyzard's side of the backend: GitHub webhooks, the job queue the bot works from, the bot's data API
+ * (`/v1/bot`) and the code review API the dashboard uses (`/v1/code-review`). Needs `DatabaseModule`
+ * (global) and `NestFactory.create(..., { rawBody: true })` for webhook signatures.
  */
-@Module({})
-export class CodeReviewModule {}
+@Module({
+  controllers: [GitHubWebhooksController, BotController, CodeReviewAuthController, CodeReviewController],
+  providers: [
+    { provide: CODE_REVIEW_CONFIG, useFactory: (): CodeReviewConfig => loadCodeReviewConfig() },
+    {
+      provide: WEB_GITHUB,
+      inject: [CODE_REVIEW_CONFIG],
+      useFactory: (config: CodeReviewConfig) =>
+        config.oauth ? new GitHubWeb(config.oauth.clientId, config.oauth.clientSecret, `${config.publicUrl}${CALLBACK_PATH}`) : null,
+    },
+    {
+      provide: RECORD_READER,
+      inject: [CODE_REVIEW_CONFIG],
+      useFactory: (config: CodeReviewConfig) => (config.ledger ? new StellarRecordReader(config.ledger.rpcUrl, config.ledger.contractId) : null),
+    },
+    QueueService,
+    DeliveriesStore,
+    ReportsStore,
+    StateStore,
+    SessionsStore,
+    SessionGuard,
+    BotAuthGuard,
+    AnchorService,
+    RepositoriesService,
+    SchedulerService,
+  ],
+  exports: [QueueService],
+})
+export class CodeReviewModule implements OnModuleInit {
+  onModuleInit(): void {
+    const missing = missingSettings(loadCodeReviewConfig());
+    if (missing.length > 0) new Logger('CodeReview').warn(`not configured, these routes answer 503: ${missing.join(', ')}`);
+  }
+}

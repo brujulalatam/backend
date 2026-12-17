@@ -1,0 +1,158 @@
+import { describe, expect, it } from 'vitest';
+import { RepositoriesService } from '@/api/repositories.service';
+import type { SessionContext, SessionsStore } from '@/auth/sessions.store';
+import type { StateStore } from '@/bot/state.store';
+import { GitHubStatusError, GitHubWeb, type WebGitHub } from '@/github/web-github';
+import type { EnqueueInput, QueueService } from '@/queue/queue.service';
+import type { ReportsStore } from '@/reports/reports.store';
+import type { PullStatus, WebPull, WebRepo } from '@/types';
+import { errorOf, testConfig } from '@test/helpers';
+
+const repo = (overrides: Partial<WebRepo> = {}): WebRepo => ({
+  installationId: 42,
+  owner: 'Acme',
+  name: 'App',
+  private: true,
+  archived: false,
+  description: null,
+  defaultBranch: 'main',
+  canWrite: true,
+  htmlUrl: 'https://github.com/Acme/App',
+  ...overrides,
+});
+
+const pull: WebPull = { number: 7, title: 'Fix', author: 'ana', headRef: 'fix', draft: false, updatedAt: '2026-12-17T00:00:00Z', htmlUrl: 'https://github.com/Acme/App/pull/7' };
+
+function setup(repos: WebRepo[], options: { fail?: number } = {}) {
+  const session: SessionContext = { sessionId: 's1', user: { id: 1, login: 'ana', name: null, avatarUrl: '' }, githubToken: 'ghu_x' };
+  const github: WebGitHub = {
+    authorizeUrl: () => '',
+    exchangeCode: async () => ({ token: '', expiresIn: null }),
+    user: async () => session.user,
+    repositories: async () => {
+      if (options.fail) throw new GitHubStatusError(options.fail, '/user/installations');
+      return repos;
+    },
+    branches: async () => ['main', 'develop'],
+    pullRequests: async () => [pull],
+  };
+  const revoked: string[] = [];
+  const jobs: EnqueueInput[] = [];
+  const status = { number: 7, openFindings: { critical: 0, major: 1, minor: 0, nit: 0 } } as PullStatus;
+  const service = new RepositoriesService(
+    testConfig({ appSlug: null }),
+    github,
+    { revoke: async (id: string) => void revoked.push(id) } as unknown as SessionsStore,
+    { list: async () => [], createUnlessActive: async () => ({ report: { id: 'r', status: 'queued' }, created: true }) } as unknown as ReportsStore,
+    { pullStatuses: async () => new Map([[7, status]]), latestAppSlug: async () => 'lyzard-dev' } as unknown as StateStore,
+    { enqueue: async (job: EnqueueInput) => (jobs.push(job), { id: '1', coalesced: false, duplicate: false }), events: { emit: () => true } } as unknown as QueueService,
+  );
+  return { service, session, revoked, jobs, status };
+}
+
+describe('repository access', () => {
+  it('finds repositories case-insensitively among the user\'s', async () => {
+    const { service, session } = setup([repo()]);
+    expect((await service.repository(session, 'acme', 'app')).name).toBe('App');
+  });
+
+  it('answers 404 for a repository the user cannot see or without Lyzard', async () => {
+    const { service, session } = setup([repo()]);
+    expect(await errorOf(() => service.repository(session, 'acme', 'other'))).toEqual({ status: 404, code: 'not-found' });
+    expect(await errorOf(() => service.view(session, 'evil', 'app'))).toEqual({ status: 404, code: 'not-found' });
+  });
+
+  it('needs write access to ask for a review or a project report', async () => {
+    const { service, session, jobs } = setup([repo({ canWrite: false })]);
+    expect(await errorOf(() => service.requestReview(session, 'Acme', 'App', 7))).toEqual({ status: 403, code: 'no-write' });
+    expect(await errorOf(() => service.startProject(session, 'Acme', 'App', 'main', 'en'))).toEqual({ status: 403, code: 'no-write' });
+    expect(jobs).toHaveLength(0);
+  });
+
+  it('queues the manual review job the bot expects', async () => {
+    const { service, session, jobs } = setup([repo()]);
+    await service.requestReview(session, 'acme', 'app', 7);
+    expect(jobs).toEqual([
+      {
+        type: 'pr.review-request',
+        serialKey: 'acme/app#7',
+        coalesce: 'manual-review',
+        maxAttempts: 3,
+        payload: { installationId: 42, pr: { owner: 'Acme', repo: 'App', number: 7 }, request: { requestedBy: 'ana', source: 'web' } },
+      },
+    ]);
+  });
+
+  it('refuses a project review of a branch that does not exist', async () => {
+    const { service, session } = setup([repo()]);
+    expect(await errorOf(() => service.startProject(session, 'Acme', 'App', 'gone', 'en'))).toEqual({ status: 400, code: 'unknown-branch' });
+  });
+
+  it('ends the session when GitHub refuses the user\'s token', async () => {
+    const { service, session, revoked } = setup([repo()], { fail: 401 });
+    expect(await errorOf(() => service.repositories(session))).toEqual({ status: 401, code: 'unauthorized' });
+    expect(revoked).toEqual(['s1']);
+  });
+
+  it('answers 502 when GitHub fails otherwise', async () => {
+    const { service, session, revoked } = setup([repo()], { fail: 500 });
+    expect(await errorOf(() => service.repositories(session))).toEqual({ status: 502, code: 'github-unavailable' });
+    expect(revoked).toEqual([]);
+  });
+
+  it('shows Lyzard\'s status on open pull requests and the install link', async () => {
+    const { service, session, status } = setup([repo()]);
+    const view = await service.view(session, 'Acme', 'App');
+    expect(view.pulls[0]?.lyzard).toBe(status);
+    expect(view.branches).toEqual(['main', 'develop']);
+    expect(view.maxContextChars).toBe(1_200_000);
+    const list = await service.repositories(session);
+    expect(list.installUrl).toBe('https://github.com/apps/lyzard-dev/installations/new');
+  });
+});
+
+describe('GitHubWeb', () => {
+  const answers = new Map<string, unknown>();
+  const calls: Array<{ url: string; auth: string | null }> = [];
+  const fetcher = (async (url: string | URL, init?: RequestInit) => {
+    const key = String(url).replace('https://api.github.com', '');
+    calls.push({ url: key, auth: new Headers(init?.headers).get('authorization') });
+    if (!answers.has(key)) return new Response('{}', { status: 404 });
+    return new Response(JSON.stringify(answers.get(key)), { status: 200 });
+  }) as typeof fetch;
+  const github = new GitHubWeb('Iv1.client', 'secret', 'https://api.example/v1/code-review/auth/github/callback', fetcher);
+
+  it('lists installed repositories with the user\'s permission', async () => {
+    answers.set('/user/installations?per_page=20', { installations: [{ id: 5 }] });
+    answers.set('/user/installations/5/repositories?per_page=100&page=1', {
+      repositories: [
+        { name: 'b', owner: { login: 'acme' }, private: false, html_url: 'u', permissions: { pull: true } },
+        { name: 'a', owner: { login: 'acme' }, private: true, html_url: 'u', default_branch: 'trunk', permissions: { maintain: true } },
+      ],
+    });
+    const repos = await github.repositories('ghu_token');
+    expect(repos.map((r) => [r.name, r.canWrite, r.defaultBranch, r.installationId])).toEqual([
+      ['a', true, 'trunk', 5],
+      ['b', false, 'main', 5],
+    ]);
+    expect(calls.every((call) => call.auth === 'Bearer ghu_token')).toBe(true);
+  });
+
+  it('puts the default branch first', async () => {
+    answers.set('/repos/acme/a/branches?per_page=100&page=1', [{ name: 'zeta' }, { name: 'trunk' }, { name: 'alpha' }]);
+    expect(await github.branches('ghu_token', { owner: 'acme', name: 'a', defaultBranch: 'trunk' } as WebRepo)).toEqual(['trunk', 'alpha', 'zeta']);
+  });
+
+  it('reports GitHub\'s status', async () => {
+    const error = await github.pullRequests('ghu_token', { owner: 'acme', name: 'missing' } as WebRepo).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(GitHubStatusError);
+    expect((error as GitHubStatusError).status).toBe(404);
+  });
+
+  it('builds the authorize URL with the backend callback', () => {
+    const url = new URL(github.authorizeUrl('state-1'));
+    expect(url.origin).toBe('https://github.com');
+    expect(url.searchParams.get('redirect_uri')).toBe('https://api.example/v1/code-review/auth/github/callback');
+    expect(url.searchParams.get('state')).toBe('state-1');
+  });
+});

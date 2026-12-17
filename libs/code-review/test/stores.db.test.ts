@@ -1,0 +1,130 @@
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { deriveSessionKeys } from '@/auth/crypto';
+import { SessionsStore } from '@/auth/sessions.store';
+import { StateStore } from '@/bot/state.store';
+import { QueueService } from '@/queue/queue.service';
+import { ReportsStore } from '@/reports/reports.store';
+import type { ProjectReport, PullStatus } from '@/types';
+import { TEST_DATABASE_URL, type TestDatabase, testDatabase } from '@test/db';
+
+const user = { id: 7, login: 'ana', name: 'Ana', avatarUrl: 'https://avatars.githubusercontent.com/u/7' };
+const keys = deriveSessionKeys('session-secret-0123456789');
+
+describe.skipIf(!TEST_DATABASE_URL)('stores (Postgres)', () => {
+  let db: TestDatabase;
+
+  beforeAll(async () => {
+    db = await testDatabase();
+  });
+  afterAll(async () => db?.close());
+
+  describe('sessions', () => {
+    it('trades a ticket once for a token stored only as a hash', async () => {
+      const sessions = new SessionsStore(db.pool);
+      const ticket = await sessions.create(user, 'ghu_secret_token', 3600, keys);
+      const redeemed = await sessions.redeem(ticket);
+      expect(redeemed?.user).toEqual(user);
+      expect(await sessions.redeem(ticket)).toBeNull();
+      const row = (await db.pool.query<{ token_hash: string; github_token_enc: string }>('SELECT token_hash, github_token_enc FROM code_review_sessions')).rows[0]!;
+      expect(row.token_hash).not.toBe(redeemed!.token);
+      expect(row.token_hash).toMatch(/^[0-9a-f]{64}$/);
+      expect(row.github_token_enc).not.toContain('ghu_secret_token');
+      const ticketRow = (await db.pool.query<{ ticket_hash: string }>('SELECT ticket_hash FROM code_review_tickets')).rows[0]!;
+      expect(ticketRow.ticket_hash).not.toBe(ticket);
+
+      const session = await sessions.authenticate(redeemed!.token, keys);
+      expect(session).toMatchObject({ user, githubToken: 'ghu_secret_token' });
+      expect(await sessions.authenticate('wrong', keys)).toBeNull();
+      expect(await sessions.authenticate(redeemed!.token, deriveSessionKeys('other secret'))).toBeNull();
+      await sessions.revoke(session!.sessionId);
+      expect(await sessions.authenticate(redeemed!.token, keys)).toBeNull();
+    });
+
+    it('refuses an expired ticket and an expired session', async () => {
+      const sessions = new SessionsStore(db.pool);
+      const ticket = await sessions.create(user, 'ghu_a', 3600, keys);
+      await db.pool.query(`UPDATE code_review_tickets SET expires_at = now() - interval '1 second'`);
+      expect(await sessions.redeem(ticket)).toBeNull();
+      const second = await sessions.create(user, 'ghu_b', 3600, keys);
+      const redeemed = await sessions.redeem(second);
+      await db.pool.query(`UPDATE code_review_sessions SET expires_at = now() - interval '1 second'`);
+      expect(await sessions.authenticate(redeemed!.token, keys)).toBeNull();
+    });
+
+    it('redeems a ticket once even when the dashboard races itself', async () => {
+      const sessions = new SessionsStore(db.pool);
+      const ticket = await sessions.create(user, 'ghu_c', 3600, keys);
+      const results = await Promise.all([sessions.redeem(ticket), sessions.redeem(ticket), sessions.redeem(ticket)]);
+      expect(results.filter(Boolean)).toHaveLength(1);
+    });
+  });
+
+  describe('state', () => {
+    it('saves routing memory with optimistic revisions', async () => {
+      const state = new StateStore(db.pool);
+      expect(await state.getRouting('acme/app|review')).toEqual({ stats: null, revision: 0 });
+      expect(await state.putRouting('acme/app|review', { history: {} }, 0)).toBe(true);
+      expect(await state.putRouting('acme/app|review', { history: { x: 1 } }, 0)).toBe(false);
+      expect(await state.putRouting('acme/app|review', { history: { x: 2 } }, 1)).toBe(true);
+      expect(await state.getRouting('acme/app|review')).toEqual({ stats: { history: { x: 2 } }, revision: 2 });
+    });
+
+    it('adds spend atomically', async () => {
+      const state = new StateStore(db.pool);
+      await Promise.all(Array.from({ length: 10 }, () => state.addSpend(0.25)));
+      const today = await state.spendToday();
+      expect(today.spentUsd).toBeCloseTo(2.5);
+      expect(today.day).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    });
+
+    it('lets one claimer win a throttle per interval', async () => {
+      const state = new StateStore(db.pool);
+      const claims = await Promise.all([state.claimThrottle('branch-sweep:acme/app', 60_000), state.claimThrottle('branch-sweep:acme/app', 60_000)]);
+      expect(claims.filter(Boolean)).toHaveLength(1);
+      await state.releaseThrottle('branch-sweep:acme/app');
+      expect(await state.claimThrottle('branch-sweep:acme/app', 60_000)).toBe(true);
+    });
+
+    it('keeps the latest status per pull request', async () => {
+      const state = new StateStore(db.pool);
+      const status = { owner: 'Acme', repo: 'App', number: 3, openFindings: { critical: 0, major: 1, minor: 0, nit: 0 }, updatedAt: 'x' } as PullStatus;
+      await state.putPullStatus(status);
+      await state.putPullStatus({ ...status, updatedAt: 'y' });
+      const map = await state.pullStatuses('acme', 'app', [3, 4]);
+      expect(map.get(3)?.updatedAt).toBe('y');
+      expect(map.has(4)).toBe(false);
+    });
+
+    it('remembers the slug the workers report', async () => {
+      const state = new StateStore(db.pool);
+      await state.workerHeartbeat({ worker: 'host-1', appSlug: 'lyzard-dev', model: 'm', ledger: 'testnet', concurrency: 2, running: 0, startedAt: 'x', version: '0.1.0' });
+      expect(await state.latestAppSlug()).toBe('lyzard-dev');
+      expect((await state.workers())[0]?.worker).toBe('host-1');
+    });
+  });
+
+  describe('reports', () => {
+    it('starts one project review per repository and keeps finished reports unchanged', async () => {
+      const reports = new ReportsStore(db.pool);
+      const queue = new QueueService(db.pool);
+      const input = { owner: 'Acme', repo: 'Lib', branch: 'main', requestedBy: 'ana', language: 'es' as const, installationId: 42 };
+      const enqueue = async (fresh: ProjectReport, client: import('pg').PoolClient) => {
+        await queue.enqueue({ type: 'repo.project', payload: { reportId: fresh.id, installationId: 42 } }, client);
+      };
+      const [a, b] = await Promise.all([reports.createUnlessActive(input, enqueue), reports.createUnlessActive(input, enqueue)]);
+      expect([a.created, b.created].sort()).toEqual([false, true]);
+      expect(a.report.id).toBe(b.report.id);
+
+      const report = a.report;
+      expect(await reports.save({ ...report, owner: 'Evil' }, null)).toBe('mismatch');
+      expect(await reports.save({ ...report, status: 'running', requestedBy: 'mallory' }, null)).toBe('saved');
+      expect((await reports.get(report.id))?.report.requestedBy).toBe('ana');
+      expect(await reports.save({ ...report, status: 'done' }, 'ab'.repeat(32))).toBe('saved');
+      expect((await reports.get(report.id))?.ledgerKey).toBe('ab'.repeat(32));
+      expect(await reports.save({ ...report, status: 'failed' }, null)).toBe('finished');
+      expect(await reports.save({ ...report, id: '20990101000000000-abcdef' }, null)).toBe('not-found');
+      expect(await reports.getForRepo('acme', 'other', report.id)).toBeNull();
+      expect((await reports.list('ACME', 'lib')).map((r) => r.id)).toEqual([report.id]);
+    });
+  });
+});

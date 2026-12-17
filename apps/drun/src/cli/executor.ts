@@ -2,10 +2,10 @@ import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, isAbsolute, join } from 'node:path';
 import { wrapError } from '@/common/errors';
-import { atoi } from '@/common/format';
 import type { Writer } from '@/common/writer';
 import { discard } from '@/common/writer';
 import type { Config } from '@/config/config';
+import { dockerPortBindings } from '@/config/network';
 import { ExecHandler, type ExecOptions } from '@/container/exec';
 import { Lifecycle } from '@/container/lifecycle';
 import type { RuntimeClient } from '@/runtime/client';
@@ -181,28 +181,12 @@ export class Executor {
     }
 
     if (cfg.ports.length > 0) {
-      const exposedPorts: Record<string, Record<string, never>> = {};
-      const portBindings: Record<string, Array<{ HostPort: string }>> = {};
-      for (const p of cfg.ports) {
-        let port: number;
-        try {
-          port = atoi(p);
-        } catch {
-          // A "host:container" mapping; other forms are skipped like in Go.
-          const parts = p.split(':');
-          if (parts.length === 2) {
-            const natPort = `${parts[1]}/tcp`;
-            exposedPorts[natPort] = {};
-            portBindings[natPort] = [{ HostPort: parts[0] as string }];
-          }
-          continue;
-        }
-        const natPort = `${port}/tcp`;
-        exposedPorts[natPort] = {};
-        portBindings[natPort] = [{ HostPort: String(port) }];
-      }
-      containerCfg.ExposedPorts = exposedPorts;
-      hostCfg.PortBindings = portBindings;
+      // Go only knew `port` and `host:container`, published them on every interface and
+      // skipped other forms; every spec now goes through the shared parser and binds to
+      // 127.0.0.1 unless it names an address.
+      const ports = dockerPortBindings(cfg.ports);
+      containerCfg.ExposedPorts = ports.exposedPorts;
+      hostCfg.PortBindings = ports.portBindings;
     }
 
     try {

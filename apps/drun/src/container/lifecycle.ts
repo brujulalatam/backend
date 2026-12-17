@@ -2,6 +2,7 @@ import { wrapError } from '@/common/errors';
 import { atoi } from '@/common/format';
 import { goQuote } from '@/common/go-quote';
 import type { Config } from '@/config/config';
+import { dockerPortBindings } from '@/config/network';
 import type { ContainerConfig, DockerClient, HostConfig } from '@/runtime/docker-client';
 
 /** The Docker operations the container lifecycle needs. */
@@ -149,23 +150,11 @@ export class Lifecycle {
     }
 
     if (cfg.ports.length > 0) {
-      const exposedPorts: Record<string, Record<string, never>> = {};
-      const portBindings: Record<string, Array<{ HostIp: string; HostPort: string }>> = {};
-
-      for (const p of cfg.ports) {
-        let binding: ParsedPortBinding;
-        try {
-          binding = parsePortBinding(p);
-        } catch (err) {
-          throw wrapError(`invalid port binding ${goQuote(p)}`, err);
-        }
-        const port = `${binding.containerPort}/tcp`;
-        exposedPorts[port] = {};
-        portBindings[port] = [{ HostIp: binding.hostIp, HostPort: String(binding.hostPort) }];
-      }
-
-      containerConfig.ExposedPorts = exposedPorts;
-      hostConfig.PortBindings = portBindings;
+      // The shared parser keeps the protocol (Go forced /tcp) and binds specs without an
+      // address to 127.0.0.1 (Go left HostIp empty, which publishes on every interface).
+      const ports = dockerPortBindings(cfg.ports);
+      containerConfig.ExposedPorts = ports.exposedPorts;
+      hostConfig.PortBindings = ports.portBindings;
     }
 
     if (cfg.resources) {

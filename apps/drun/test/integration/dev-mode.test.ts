@@ -103,8 +103,31 @@ describe.skipIf(!dockerReady)('integration: dev mode, LSP and pathmap', { timeou
       encoding: 'utf8',
     });
     expect(inspect.status, 'should be able to inspect container').toBe(0);
-    expect(inspect.stdout).toContain('6389');
-    expect(inspect.stdout).toContain('38697');
+    const bindings = JSON.parse(inspect.stdout) as Record<string, Array<{ HostIp: string; HostPort: string }>>;
+    // The debugger ports are published on loopback only (Go published them on 0.0.0.0).
+    expect(bindings['6389/tcp']).toEqual([{ HostIp: '127.0.0.1', HostPort: '6389' }]);
+    expect(bindings['38697/tcp']).toEqual([{ HostIp: '127.0.0.1', HostPort: '38697' }]);
+  });
+
+  it('publishes config ports on 127.0.0.1 unless an address is given', () => {
+    const dir = project('go');
+    createHostFile(
+      dir,
+      '.drun.yaml',
+      'ports:\n  - "18080:8080"\n  - "0.0.0.0:18081:8081"\n  - "18082"\n  - "18053:53/udp"\n',
+    );
+    runDrun(dir, 'run', 'echo', 'init');
+    const id = getContainerId(containerName(dir));
+    expect(id, 'container should exist').not.toBe('');
+    const inspect = spawnSync('docker', ['inspect', id, '--format', '{{json .HostConfig.PortBindings}}'], {
+      encoding: 'utf8',
+    });
+    expect(JSON.parse(inspect.stdout)).toEqual({
+      '8080/tcp': [{ HostIp: '127.0.0.1', HostPort: '18080' }],
+      '8081/tcp': [{ HostIp: '0.0.0.0', HostPort: '18081' }],
+      '18082/tcp': [{ HostIp: '127.0.0.1', HostPort: '18082' }],
+      '53/udp': [{ HostIp: '127.0.0.1', HostPort: '18053' }],
+    });
   });
 
   it('maps files created in the container', () => {

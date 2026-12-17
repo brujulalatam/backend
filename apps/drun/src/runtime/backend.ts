@@ -35,7 +35,7 @@ export interface Mount {
 
 /** A port mapping. */
 export interface PortBinding {
-  /** Host IP to bind (empty for all interfaces). */
+  /** Host IP to bind. Empty or unset binds to 127.0.0.1; pass `0.0.0.0` to publish on every interface. */
   hostIp?: string;
   /** Host port or range. */
   hostPort?: string;

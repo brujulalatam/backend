@@ -192,7 +192,7 @@ describe('DockerBackend with a fake client', () => {
     });
     expect(hostConfig).toMatchObject({
       Binds: ['/src:/dst:ro'],
-      PortBindings: { '80/tcp': [{ HostIp: '', HostPort: '8080' }] },
+      PortBindings: { '80/tcp': [{ HostIp: '127.0.0.1', HostPort: '8080' }] },
       Memory: 64 * 1024 * 1024,
       NanoCpus: 500000000,
       PidsLimit: 50,

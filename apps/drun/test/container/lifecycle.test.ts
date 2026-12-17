@@ -49,15 +49,15 @@ describe('Lifecycle', () => {
     );
     expect(containerConfig.ExposedPorts).toEqual({ '3000/tcp': {}, '80/tcp': {} });
     expect(hostConfig.PortBindings).toEqual({
-      '3000/tcp': [{ HostIp: '', HostPort: '3000' }],
-      '80/tcp': [{ HostIp: '', HostPort: '8080' }],
+      '3000/tcp': [{ HostIp: '127.0.0.1', HostPort: '3000' }],
+      '80/tcp': [{ HostIp: '127.0.0.1', HostPort: '8080' }],
     });
   });
 
   it('rejects an invalid port binding', () => {
     expect(() =>
       new Lifecycle(null).createContainerConfig(new Config({ image: 'node:20', ports: ['abc'] }), 'x'),
-    ).toThrow('invalid port binding "abc": invalid port: abc');
+    ).toThrow('invalid port binding "abc": invalid port number: abc');
   });
 
   it('TestLifecycleCreateContainerConfigWithLabels', () => {

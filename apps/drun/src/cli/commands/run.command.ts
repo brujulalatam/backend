@@ -7,7 +7,25 @@ import type { CommandSpec } from '@/cli/framework/types';
 import { cancelOnSignals } from '@/common/context';
 import { ExitCodeError, wrapError } from '@/common/errors';
 import { goSlice } from '@/common/format';
+import type { Config } from '@/config/config';
+import { DEFAULT_PUBLISH_HOST_IP, publishesContainerPort } from '@/config/network';
 import { isTTY } from '@/tty/tty';
+
+/**
+ * The config's ports plus the dev-mode LSP/DAP ports. Those debugger ports always bind to
+ * 127.0.0.1 (anyone who reaches them can run code in the container); a `ports:` entry for the
+ * same container port wins, so `0.0.0.0:6389:6389` there is the explicit way to expose one.
+ */
+export function withDevPorts(cfg: Config): string[] {
+  const ports = [...cfg.ports];
+  for (const service of [cfg.dev?.lsp, cfg.dev?.dap]) {
+    const port = service?.port ?? 0;
+    if (port > 0 && !publishesContainerPort(ports, port)) {
+      ports.push(`${DEFAULT_PUBLISH_HOST_IP}:${port}:${port}`);
+    }
+  }
+  return ports;
+}
 
 @Command({ name: 'run' })
 export class RunCommand extends DrunCommand {
@@ -47,13 +65,8 @@ an interactive shell is started.`,
       cfg.env = [...cfg.env, ...app.options.env];
     }
 
-    if (app.options.dev && cfg.dev) {
-      if (cfg.dev.lsp && (cfg.dev.lsp.port ?? 0) > 0) {
-        cfg.ports = [...cfg.ports, String(cfg.dev.lsp.port)];
-      }
-      if (cfg.dev.dap && (cfg.dev.dap.port ?? 0) > 0) {
-        cfg.ports = [...cfg.ports, String(cfg.dev.dap.port)];
-      }
+    if (app.options.dev) {
+      cfg.ports = withDevPorts(cfg);
     }
 
     const client = await app.newClient();

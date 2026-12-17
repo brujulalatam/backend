@@ -21,6 +21,7 @@ import {
   type Filters,
   type HostConfig,
 } from '@/runtime/docker-client';
+import { DEFAULT_PUBLISH_HOST_IP } from '@/config/network';
 
 /**
  * The subset of the Docker client the backend uses. `DockerClient` satisfies it; tests can pass a
@@ -115,7 +116,8 @@ export class DockerBackend implements RuntimeBackend {
         const protocol = p.protocol || 'tcp';
         const port = `${p.containerPort}/${protocol}`;
         exposedPorts[port] = {};
-        portBindings[port] = [{ HostIp: p.hostIp ?? '', HostPort: p.hostPort ?? '' }];
+        // No address means loopback: Go sent an empty HostIp, which publishes on every interface.
+        (portBindings[port] ??= []).push({ HostIp: p.hostIp || DEFAULT_PUBLISH_HOST_IP, HostPort: p.hostPort ?? '' });
       }
       containerCfg.ExposedPorts = exposedPorts;
       hostCfg.PortBindings = portBindings;

@@ -141,7 +141,7 @@ mounts:
     target: "/root/.cache/pip"
     readonly: false
 
-ports: ["5000:5000", "8080:80"]
+ports: ["5000", "8080:80", "0.0.0.0:3000:3000", "5353:53/udp"]   # see "Published ports"
 env:
   - "PYTHONUNBUFFERED=1"
 
@@ -193,6 +193,20 @@ scripts:
     composite: [lint, test]      # runs other scripts in order
 ```
 
+### Published ports
+
+Every entry in `ports:` is `container`, `host:container` or `ip:host:container`, with an optional `/tcp`
+(the default) or `/udp`. Ranges such as `8080-8090:80-90` work too.
+
+**drun publishes ports on `127.0.0.1` by default.** Only processes on your machine can reach them. To
+expose a port on other interfaces, write the address yourself: `0.0.0.0:3000:3000` for every interface,
+or a specific IP. The Go CLI and plain `docker run -p` publish on every interface instead.
+
+With `--dev`, the LSP and DAP ports from the `dev:` section are always published on `127.0.0.1`. Anyone
+who can reach a debugger port can run code in the container. If you really need one on the network,
+add the port with an address to `ports:` (for example `0.0.0.0:6389:6389`), and drun uses that entry
+instead. The global `-p/--port` flag is accepted but not applied, as in Go. Use `ports:` instead.
+
 The built-in presets are in [`assets/presets`](assets/presets) (go, node, python, rust, odin). For full
 projects, see [`examples`](examples): c, flask-api, odin, python-script, riscv and zig.
 
@@ -234,6 +248,10 @@ tests remove the containers and snapshot images they create. They leave the pull
   loader as a project directory, so a file path never worked. A directory still works as before.
 - `exec` output is demultiplexed into stdout and stderr. Go copied Docker's raw multiplexed stream, so
   frame headers could appear in the output.
+- Published ports bind to `127.0.0.1` unless the spec names an address, and the dev-mode LSP/DAP ports
+  always bind to `127.0.0.1` (see [Published ports](#published-ports)). Go published everything on
+  `0.0.0.0` and silently skipped `ip:host:container` and `/udp` specs. The runtime library does the same:
+  a `PortBinding` without `hostIp` binds to `127.0.0.1`.
 - The Docker Desktop named pipe is detected on Windows.
 - `${HOME}` in config falls back to the OS home directory when the variable is unset (Windows).
 - Project locks use an atomic lock directory with an owner PID file, because Node has no `flock`. A

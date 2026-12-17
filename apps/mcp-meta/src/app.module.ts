@@ -1,6 +1,10 @@
-import { Module } from '@nestjs/common';
-import { HealthController } from '@/health/health.controller';
+import { Module, type DynamicModule } from '@nestjs/common';
+import type { ApiCore } from '@/api/api-core';
+import { ApiModule } from '@/api/api.module';
 
-/** mcp-meta: tool registry, A2A and MCP endpoints, pod supervisor (port of the Go service). */
-@Module({ controllers: [HealthController] })
-export class AppModule {}
+@Module({})
+export class AppModule {
+  static forRoot(core: ApiCore): DynamicModule {
+    return { module: AppModule, imports: [ApiModule.forRoot(core)] };
+  }
+}

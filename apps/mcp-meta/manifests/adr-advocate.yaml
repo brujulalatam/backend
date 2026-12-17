@@ -1,0 +1,14 @@
+apiVersion: mcp-meta/v1
+kind: ToolPod
+metadata:
+  name: adr-advocate
+  description: "ADR debate advocate agent"
+spec:
+  command: ["node", "${PODS_DIR}/adr-advocate/dist/main.js"]
+  callTimeout: 180s
+  shutdownTimeout: 5s
+  tools:
+    - name: argue
+      description: "ADR advocate tool"
+    - name: ping
+      description: "Health check"

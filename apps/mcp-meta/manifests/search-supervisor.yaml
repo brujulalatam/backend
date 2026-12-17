@@ -1,0 +1,14 @@
+apiVersion: mcp-meta/v1
+kind: ToolPod
+metadata:
+  name: search
+  description: "Smart search with embedding-based quality gate and Tavily fallback"
+spec:
+  command: ["node", "${PODS_DIR}/search-supervisor/dist/main.js"]
+  callTimeout: 30s
+  shutdownTimeout: 5s
+  tools:
+    - name: smart_search
+      description: "Search with automatic quality validation and fallback to Tavily"
+    - name: ping
+      description: "Health check"

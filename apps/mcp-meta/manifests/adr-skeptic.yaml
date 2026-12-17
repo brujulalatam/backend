@@ -1,0 +1,14 @@
+apiVersion: mcp-meta/v1
+kind: ToolPod
+metadata:
+  name: adr-skeptic
+  description: "ADR debate skeptic agent"
+spec:
+  command: ["node", "${PODS_DIR}/adr-skeptic/dist/main.js"]
+  callTimeout: 180s
+  shutdownTimeout: 5s
+  tools:
+    - name: challenge
+      description: "ADR skeptic tool"
+    - name: ping
+      description: "Health check"

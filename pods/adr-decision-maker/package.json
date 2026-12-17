@@ -1,0 +1,14 @@
+{
+  "name": "@brujula/pod-adr-decision-maker",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "dist/main.js",
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json && tsc-alias -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run --passWithNoTests",
+    "start": "node dist/main.js",
+    "dev": "tsc-watch -p tsconfig.build.json --onSuccess \"sh -c 'tsc-alias -p tsconfig.build.json && node dist/main.js'\""
+  }
+}

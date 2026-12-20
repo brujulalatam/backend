@@ -182,7 +182,7 @@ export class EscrowV2Controller {
     return {
       network: this.settings.stellar.network,
       network_passphrase: this.settings.stellar.passphrase,
-      rpc_url: this.settings.stellar.rpcUrl,
+      rpc_url: this.settings.stellar.publicRpcUrl,
       escrow_contract: escrow,
       registry_contract: registry,
       token: this.settings.escrowV2.tokenContractId,

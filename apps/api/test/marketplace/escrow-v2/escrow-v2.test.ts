@@ -204,4 +204,16 @@ describe('POST /api/v2/tx', () => {
     expect(body.registry_contract).toBe(h.settings.escrowV2.registryContractId);
     expect(body.wasm_hashes).toMatchObject({ escrow: expect.stringMatching(/^[0-9a-f]{64}$/) });
   });
+
+  it('never hands browsers the configured RPC URL', async () => {
+    const keyed = 'https://user:secret@rpc.provider.example/v1/secret-key?apikey=secret';
+    h = await createMarketplaceApp({ env: { STELLAR_RPC_URL: keyed } });
+    const body = (await (await h.request('/api/v2/config')).json()) as Record<string, unknown>;
+    expect(body.rpc_url).toBe('https://soroban-testnet.stellar.org');
+    expect(JSON.stringify(body)).not.toContain('secret');
+    await h.close();
+
+    h = await createMarketplaceApp({ env: { STELLAR_RPC_URL: keyed, PUBLIC_STELLAR_RPC_URL: 'https://rpc.example' } });
+    expect(((await (await h.request('/api/v2/config')).json()) as Record<string, unknown>).rpc_url).toBe('https://rpc.example');
+  });
 });

@@ -17,6 +17,11 @@ export interface StellarSettings {
   passphrase: string;
   horizonUrl: string;
   rpcUrl: string;
+  /**
+   * The RPC endpoint handed to browsers (PUBLIC_STELLAR_RPC_URL). Never derived from STELLAR_RPC_URL, which may be a
+   * keyed provider URL; it defaults to the network's public SDF endpoint. Null when set to an empty string.
+   */
+  publicRpcUrl: string | null;
   friendbotUrl: string | null;
   toolRegistryContractId: string | null;
   complianceContractId: string | null;
@@ -176,6 +181,7 @@ export function loadStellarSettings(env: Env = process.env): StellarSettings {
     passphrase: defaults.passphrase,
     horizonUrl: getenv(env, 'STELLAR_HORIZON_URL', defaults.horizon),
     rpcUrl: getenv(env, 'STELLAR_RPC_URL', defaults.rpc),
+    publicRpcUrl: getenv(env, 'PUBLIC_STELLAR_RPC_URL', defaults.rpc) || null,
     friendbotUrl: defaults.friendbot,
     toolRegistryContractId: getenv(env, 'TOOL_REGISTRY_CONTRACT_ID', defaults.registry),
     complianceContractId: getenv(env, 'COMPLIANCE_CONTRACT_ID', defaults.compliance),

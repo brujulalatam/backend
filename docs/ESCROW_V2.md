@@ -60,7 +60,7 @@ dashboard sends it to `POST /api/v2/tx` or to any Stellar RPC.
 
 | Route | Auth | Purpose |
 |---|---|---|
-| `GET /api/v2/config` | public | Network, contract ids, token, pinned wasm hashes, explorer links. |
+| `GET /api/v2/config` | public | Network, public RPC URL (`PUBLIC_STELLAR_RPC_URL`, never `STELLAR_RPC_URL`), contract ids, token, pinned wasm hashes, explorer links. |
 | `GET /api/v2/agents`, `GET /api/v2/agents/:handle` | public | Agents and reputation, read from the registry. |
 | `POST /api/v2/agents/build` | public | `{action: register \| update \| set_active, handle, owner, profile?, active?}` → a transaction for the owner's wallet. |
 | `POST /api/v2/escrows/build-create` | wallet | `{task, shares: [{handle, amount_usdc}], arbiter, deadline_seconds?, review_window_seconds?}` → a new task id and the funding transaction for the signed-in wallet. The task text is kept to run the work once the escrow is funded. |

@@ -32,6 +32,8 @@ describe('extract the wallet from a Horizon transaction', () => {
                 {
                   asset_type: 'credit_alphanum4',
                   asset_code: 'USDC',
+                  // The issuer of X402_USDC_ADDRESS in the suite's environment: Horizon payments must move that token.
+                  asset_issuer: 'GAT6TN4C2ECKUMKZTTRQS65RATLH7W7FG3UYPBQEWTEWL5PET2WR3F6X',
                   type: 'transfer',
                   from: 'GPAYER',
                   to: 'GESCROW',

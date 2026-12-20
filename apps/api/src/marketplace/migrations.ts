@@ -89,14 +89,103 @@ ALTER TABLE tasks ADD COLUMN IF NOT EXISTS refund_hold INTEGER DEFAULT 0;
 ALTER TABLE tasks ADD COLUMN IF NOT EXISTS refund_hold_reason TEXT DEFAULT '';
 `;
 
+/**
+ * The client-controlled escrow (v2). The chain is the source of truth for money: these tables only keep what
+ * the contracts' events said (`escrow_v2_events`, and `escrow_v2_state`, a projection rebuilt from them), plus
+ * what never goes on chain (the job text and the delivered files).
+ *
+ * escrow_v2_events      every event of the v2 escrow and registry, as the RPC returned it, decoded
+ *   event_id TEXT PK (the RPC event id), contract_id, ledger BIGINT, closed_at BIGINT (Unix seconds),
+ *   tx_hash, name ('EscrowFunded', ...), task_id ('' for registry events), handle ('' when none),
+ *   body TEXT (JSON of the decoded fields)
+ * escrow_v2_state       one row per escrow: its status as the events left it
+ *   status 'Funded' | 'Submitted' | 'Disputed' | 'Released' | 'Refunded' | 'Resolved';
+ *   amount TEXT (i128, base units); deadline, review_window, funded_at, submitted_at, disputed_at, closed_at
+ *   BIGINT seconds (0 = not yet); shares, evidence, owed, outcome TEXT (JSON)
+ * escrow_v2_jobs        the work asked for an escrow: task_id PK, client, task_text, handles (JSON array),
+ *   status ('awaiting_funding', 'running', 'delivered', 'failed'), created_at / updated_at DOUBLE PRECISION
+ * escrow_v2_deliveries  what each agent delivered: (task_id, handle) PK, evidence_hash (hex), evidence_json
+ *   (the evidence document), deliverable BYTEA (the ZIP), submit_tx, created_at DOUBLE PRECISION
+ * chain_cursors         where each event reader stopped: name PK, cursor (RPC paging token), ledger BIGINT
+ */
+const escrowV2Schema = `
+CREATE TABLE IF NOT EXISTS escrow_v2_events (
+    event_id TEXT PRIMARY KEY,
+    contract_id TEXT NOT NULL,
+    ledger BIGINT NOT NULL,
+    closed_at BIGINT NOT NULL,
+    tx_hash TEXT NOT NULL,
+    name TEXT NOT NULL,
+    task_id TEXT NOT NULL DEFAULT '',
+    handle TEXT NOT NULL DEFAULT '',
+    body TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_escrow_v2_events_task ON escrow_v2_events(task_id);
+CREATE INDEX IF NOT EXISTS idx_escrow_v2_events_handle ON escrow_v2_events(handle);
+
+CREATE TABLE IF NOT EXISTS escrow_v2_state (
+    task_id TEXT PRIMARY KEY,
+    client TEXT NOT NULL,
+    arbiter TEXT NOT NULL,
+    amount TEXT NOT NULL,
+    deadline BIGINT NOT NULL,
+    review_window BIGINT NOT NULL,
+    status TEXT NOT NULL,
+    funded_at BIGINT NOT NULL,
+    submitted_at BIGINT NOT NULL DEFAULT 0,
+    disputed_at BIGINT NOT NULL DEFAULT 0,
+    closed_at BIGINT NOT NULL DEFAULT 0,
+    shares TEXT NOT NULL,
+    evidence TEXT NOT NULL DEFAULT '{}',
+    owed TEXT NOT NULL DEFAULT '{}',
+    outcome TEXT NOT NULL DEFAULT '{}',
+    funded_tx TEXT NOT NULL,
+    last_ledger BIGINT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_escrow_v2_state_status ON escrow_v2_state(status);
+CREATE INDEX IF NOT EXISTS idx_escrow_v2_state_client ON escrow_v2_state(client);
+
+CREATE TABLE IF NOT EXISTS escrow_v2_jobs (
+    task_id TEXT PRIMARY KEY,
+    client TEXT NOT NULL,
+    task_text TEXT NOT NULL,
+    handles TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'awaiting_funding',
+    created_at DOUBLE PRECISION NOT NULL,
+    updated_at DOUBLE PRECISION NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS escrow_v2_deliveries (
+    task_id TEXT NOT NULL,
+    handle TEXT NOT NULL,
+    evidence_hash TEXT NOT NULL,
+    evidence_json TEXT NOT NULL,
+    deliverable BYTEA NOT NULL,
+    submit_tx TEXT NOT NULL DEFAULT '',
+    created_at DOUBLE PRECISION NOT NULL,
+    PRIMARY KEY (task_id, handle)
+);
+
+CREATE TABLE IF NOT EXISTS chain_cursors (
+    name TEXT PRIMARY KEY,
+    cursor TEXT NOT NULL,
+    ledger BIGINT NOT NULL,
+    updated_at DOUBLE PRECISION NOT NULL
+);
+`;
+
 export const marketplaceMigrations: MigrationSet = {
   module: 'marketplace',
-  migrations: [{ name: '0001_initial_schema', sql: initialSchema }],
+  migrations: [
+    { name: '0001_initial_schema', sql: initialSchema },
+    { name: '0002_escrow_v2', sql: escrowV2Schema },
+  ],
 };
 
 /** Each statement on its own, for test databases that do not take multi-statement queries. */
 export function marketplaceSchemaStatements(): string[] {
-  return initialSchema
+  return [initialSchema, escrowV2Schema]
+    .join('\n')
     .split(';')
     .map((statement) => statement.trim())
     .filter(Boolean);

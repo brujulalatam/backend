@@ -18,6 +18,7 @@ export const PUBLIC_PATHS = new Set([
   '/api/auth/challenge',
   '/api/auth/challenge-tx',
   '/api/auth/session',
+  '/api/auth/sep53-challenge',
   '/api/registry',
   // The public escrow view: what it returns is readable from the contract's
   // own history, and rows omit the task text and the client's wallet.
@@ -42,7 +43,14 @@ export const PUBLIC_PATHS = new Set([
   '/redoc',
 ]);
 
-export const PUBLIC_PREFIXES = ['/api/escrow/', '/api/agent/', '/api/verify/'];
+export const PUBLIC_PREFIXES = [
+  '/api/escrow/',
+  '/api/agent/',
+  '/api/verify/',
+  // The v2 escrow: reads come from the contracts, unsigned transactions are signed by the caller's own wallet,
+  // and the routes that act for a wallet (build-create, execute, the ZIP) check a session in their guard.
+  '/api/v2/',
+];
 
 @Injectable()
 export class FrontDoorOriginGate implements NestMiddleware {

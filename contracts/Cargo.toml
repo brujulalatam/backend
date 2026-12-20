@@ -1,6 +1,16 @@
 [workspace]
-members = ["tool-registry", "compression-compliance", "usdc-escrow", "evidence-attestation"]
+members = [
+    "tool-registry",
+    "compression-compliance",
+    "usdc-escrow",
+    "evidence-attestation",
+    "tool-registry-v2",
+    "usdc-escrow-v2",
+]
 resolver = "2"
+
+[workspace.dependencies]
+soroban-sdk = "23.5.3"
 
 [profile.release]
 opt-level = "z"

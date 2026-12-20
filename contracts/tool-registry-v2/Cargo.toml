@@ -1,0 +1,18 @@
+[package]
+name = "tool-registry-v2"
+version = "0.2.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "Agent registry for Agent Brújula: owner-signed agents, payout accounts, price caps, accepted arbiters, delivery keys and reputation written only by the escrow"
+publish = false
+
+[lib]
+# rlib lets the escrow's tests register the real registry; the deployed artifact is the cdylib.
+crate-type = ["cdylib", "rlib"]
+doctest = false
+
+[dependencies]
+soroban-sdk = { workspace = true }
+
+[dev-dependencies]
+soroban-sdk = { workspace = true, features = ["testutils"] }

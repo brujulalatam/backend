@@ -1,0 +1,268 @@
+{
+  "network": "testnet",
+  "escrow": "CD5ZLEYLQPOOXR54HMGADBFY3PZ7PR3OVBVRBPWUVSX4KEBOTTAKDYEO",
+  "registry": "CAKRB3FZ7AAPT6QAAP4SE3NV44YL2DVSD3YZGT4A2VBSXR2WJBTEWBZC",
+  "token": "CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA",
+  "started_at": "2026-12-20T01:23:12.177Z",
+  "steps": [
+    {
+      "scenario": "setup",
+      "step": "register agent e2e-b917eb-a (owner signs)",
+      "status": "SUCCESS",
+      "expected": "SUCCESS",
+      "tx": "f6826ba94a7af4032ca2f1dddfdbb6a8d1a85b9cb6b1692ccaf7fc35e710c69a",
+      "tx_url": "https://stellar.expert/explorer/testnet/tx/f6826ba94a7af4032ca2f1dddfdbb6a8d1a85b9cb6b1692ccaf7fc35e710c69a"
+    },
+    {
+      "scenario": "setup",
+      "step": "register agent e2e-b917eb-b (owner signs)",
+      "status": "SUCCESS",
+      "expected": "SUCCESS",
+      "tx": "da33a9fbfdf454a4d7026dab5812a9e46600d7146f1a20dad16201e36705c79f",
+      "tx_url": "https://stellar.expert/explorer/testnet/tx/da33a9fbfdf454a4d7026dab5812a9e46600d7146f1a20dad16201e36705c79f"
+    },
+    {
+      "scenario": "setup",
+      "step": "register agent e2e-b917eb-c (owner signs)",
+      "status": "SUCCESS",
+      "expected": "SUCCESS",
+      "tx": "56b1c334de011ed1dcbe0d473bd348f25276903fb5fa88644996d495ffcc6d6a",
+      "tx_url": "https://stellar.expert/explorer/testnet/tx/56b1c334de011ed1dcbe0d473bd348f25276903fb5fa88644996d495ffcc6d6a"
+    },
+    {
+      "scenario": "expired refund",
+      "step": "client funds the escrow (create_escrow)",
+      "status": "SUCCESS",
+      "expected": "SUCCESS",
+      "tx": "899cb9c6a71873b1196bf15b6084ab2b540372aa2b30d288abc16aa82df97184",
+      "tx_url": "https://stellar.expert/explorer/testnet/tx/899cb9c6a71873b1196bf15b6084ab2b540372aa2b30d288abc16aa82df97184"
+    },
+    {
+      "scenario": "review elapsed",
+      "step": "client funds the escrow (create_escrow)",
+      "status": "SUCCESS",
+      "expected": "SUCCESS",
+      "tx": "3336c25364885d5b970581c0cc5f909db119ec3dfd3ff8307e8d13cab85b36a1",
+      "tx_url": "https://stellar.expert/explorer/testnet/tx/3336c25364885d5b970581c0cc5f909db119ec3dfd3ff8307e8d13cab85b36a1"
+    },
+    {
+      "scenario": "review elapsed",
+      "step": "e2e-b917eb-b submits its evidence with its delivery key",
+      "status": "SUCCESS",
+      "expected": "SUCCESS",
+      "tx": "43460ec142cea82f0c2f5d870af32c194fa47afea0c14deaa2f9560f94fe6361",
+      "tx_url": "https://stellar.expert/explorer/testnet/tx/43460ec142cea82f0c2f5d870af32c194fa47afea0c14deaa2f9560f94fe6361"
+    },
+    {
+      "scenario": "approval",
+      "step": "client funds the escrow (create_escrow)",
+      "status": "SUCCESS",
+      "expected": "SUCCESS",
+      "tx": "fc66c92e0469cfc684245134368ec0e5b8da495eaa4c03bfec5008124968817d",
+      "tx_url": "https://stellar.expert/explorer/testnet/tx/fc66c92e0469cfc684245134368ec0e5b8da495eaa4c03bfec5008124968817d"
+    },
+    {
+      "scenario": "approval",
+      "step": "e2e-b917eb-a submits its evidence with its delivery key",
+      "status": "SUCCESS",
+      "expected": "SUCCESS",
+      "tx": "9cf04dbb61d10bd71c6930b76f90c6e79d877f477ee5d5b8ac7a537fe2de87a5",
+      "tx_url": "https://stellar.expert/explorer/testnet/tx/9cf04dbb61d10bd71c6930b76f90c6e79d877f477ee5d5b8ac7a537fe2de87a5"
+    },
+    {
+      "scenario": "approval",
+      "step": "client approves; the escrow pays the payout account",
+      "status": "SUCCESS",
+      "expected": "SUCCESS",
+      "tx": "f3fefe488d8dff6c5e14f872ae331e5601a2dc5c4986a8d454cf733cd16d3e8c",
+      "tx_url": "https://stellar.expert/explorer/testnet/tx/f3fefe488d8dff6c5e14f872ae331e5601a2dc5c4986a8d454cf733cd16d3e8c"
+    },
+    {
+      "scenario": "rejection",
+      "step": "client funds the escrow (create_escrow)",
+      "status": "SUCCESS",
+      "expected": "SUCCESS",
+      "tx": "86b8b0309f254f996a1dc69561d0a1cefdaf03d403ee9b18b928f45d46d17f4e",
+      "tx_url": "https://stellar.expert/explorer/testnet/tx/86b8b0309f254f996a1dc69561d0a1cefdaf03d403ee9b18b928f45d46d17f4e"
+    },
+    {
+      "scenario": "rejection",
+      "step": "e2e-b917eb-b submits its evidence with its delivery key",
+      "status": "SUCCESS",
+      "expected": "SUCCESS",
+      "tx": "52f9bacbd7acd7ee9129523e6b7133da57e94186dad67ffbfac90878293d58ac",
+      "tx_url": "https://stellar.expert/explorer/testnet/tx/52f9bacbd7acd7ee9129523e6b7133da57e94186dad67ffbfac90878293d58ac"
+    },
+    {
+      "scenario": "rejection",
+      "step": "client rejects within the review window",
+      "status": "SUCCESS",
+      "expected": "SUCCESS",
+      "tx": "333a29c9ef2d7ee384c65de1d47aea2c8d4dcabdf6dc32b5facd2b6d028bed1e",
+      "tx_url": "https://stellar.expert/explorer/testnet/tx/333a29c9ef2d7ee384c65de1d47aea2c8d4dcabdf6dc32b5facd2b6d028bed1e"
+    },
+    {
+      "scenario": "rejection",
+      "step": "arbiter splits: 1 USDC to the client, 2 to the agent",
+      "status": "SUCCESS",
+      "expected": "SUCCESS",
+      "tx": "023f1089e8c23ebb1895f4d95283d19a35874e0de1aad3779fd39c786804b3d3",
+      "tx_url": "https://stellar.expert/explorer/testnet/tx/023f1089e8c23ebb1895f4d95283d19a35874e0de1aad3779fd39c786804b3d3"
+    },
+    {
+      "scenario": "team",
+      "step": "client funds the escrow (create_escrow)",
+      "status": "SUCCESS",
+      "expected": "SUCCESS",
+      "tx": "6dd9122cacc576f9530813ee4a07734f223c700ddd1e54d4fb10cbee70c588a8",
+      "tx_url": "https://stellar.expert/explorer/testnet/tx/6dd9122cacc576f9530813ee4a07734f223c700ddd1e54d4fb10cbee70c588a8"
+    },
+    {
+      "scenario": "team",
+      "step": "e2e-b917eb-a submits its evidence with its delivery key",
+      "status": "SUCCESS",
+      "expected": "SUCCESS",
+      "tx": "7f5cfcdfb17c7febd367a3eeea4a2f0451e11bf1bf03e082c81b7454edbabcc6",
+      "tx_url": "https://stellar.expert/explorer/testnet/tx/7f5cfcdfb17c7febd367a3eeea4a2f0451e11bf1bf03e082c81b7454edbabcc6"
+    },
+    {
+      "scenario": "team",
+      "step": "e2e-b917eb-b submits its evidence with its delivery key",
+      "status": "SUCCESS",
+      "expected": "SUCCESS",
+      "tx": "044219bbd8a6b3dec9c296a2faff52b5dd62bea9d948ac800140a72f4cb1ebe8",
+      "tx_url": "https://stellar.expert/explorer/testnet/tx/044219bbd8a6b3dec9c296a2faff52b5dd62bea9d948ac800140a72f4cb1ebe8"
+    },
+    {
+      "scenario": "team",
+      "step": "e2e-b917eb-c submits its evidence with its delivery key",
+      "status": "SUCCESS",
+      "expected": "SUCCESS",
+      "tx": "7e518a32dbe9d27fb9fcd1a36ff0330fe9ea7797711631009f30ce1dc0478bdf",
+      "tx_url": "https://stellar.expert/explorer/testnet/tx/7e518a32dbe9d27fb9fcd1a36ff0330fe9ea7797711631009f30ce1dc0478bdf"
+    },
+    {
+      "scenario": "team",
+      "step": "client settles the team: each agent paid its share in one call",
+      "status": "SUCCESS",
+      "expected": "SUCCESS",
+      "tx": "5ff0d98551aa1b44e540f2830d581f0050bdb31b9ac4ce1906d0fc6dfdfdfa01",
+      "tx_url": "https://stellar.expert/explorer/testnet/tx/5ff0d98551aa1b44e540f2830d581f0050bdb31b9ac4ce1906d0fc6dfdfdfa01"
+    },
+    {
+      "scenario": "mutual",
+      "step": "client funds the escrow (create_escrow)",
+      "status": "SUCCESS",
+      "expected": "SUCCESS",
+      "tx": "5661f9ca91428e26be47f2924cb1fafd3ca4645a77ad0f37471807b254e8a414",
+      "tx_url": "https://stellar.expert/explorer/testnet/tx/5661f9ca91428e26be47f2924cb1fafd3ca4645a77ad0f37471807b254e8a414"
+    },
+    {
+      "scenario": "mutual",
+      "step": "e2e-b917eb-c submits its evidence with its delivery key",
+      "status": "SUCCESS",
+      "expected": "SUCCESS",
+      "tx": "3148998289b67cb1087f3784299bd707affd929ea22b98c0a87ca2876ee05b31",
+      "tx_url": "https://stellar.expert/explorer/testnet/tx/3148998289b67cb1087f3784299bd707affd929ea22b98c0a87ca2876ee05b31"
+    },
+    {
+      "scenario": "mutual",
+      "step": "client and agent owner settle together (0.5 back to the client)",
+      "status": "SUCCESS",
+      "expected": "SUCCESS",
+      "tx": "bc52cb838ace2207b619e9a20200d32413517e8633a359fa3f79709b39d5a345",
+      "tx_url": "https://stellar.expert/explorer/testnet/tx/bc52cb838ace2207b619e9a20200d32413517e8633a359fa3f79709b39d5a345"
+    },
+    {
+      "scenario": "refused arbiter",
+      "step": "create_escrow naming GAT6TN4C2ECKUMKZTTRQS65RATLH7W7FG3UYPBQEWTEWL5PET2WR3F6X (Brújula) as arbiter fails on chain",
+      "status": "FAILED",
+      "expected": "FAILED",
+      "tx": "e75fe53cb27ca60a715b983570a9cf2d619e3454936cdcb4e65a8e659f7b94da",
+      "tx_url": "https://stellar.expert/explorer/testnet/tx/e75fe53cb27ca60a715b983570a9cf2d619e3454936cdcb4e65a8e659f7b94da",
+      "error": "Error(Contract, #11) ArbiterRefused"
+    },
+    {
+      "scenario": "wrong key",
+      "step": "client funds the escrow (create_escrow)",
+      "status": "SUCCESS",
+      "expected": "SUCCESS",
+      "tx": "96574009a113995e15a3138f43e8aa4d010bd447c90e8cd9ce11122e70e1546d",
+      "tx_url": "https://stellar.expert/explorer/testnet/tx/96574009a113995e15a3138f43e8aa4d010bd447c90e8cd9ce11122e70e1546d"
+    },
+    {
+      "scenario": "wrong key",
+      "step": "submit signed by an unregistered key fails on chain",
+      "status": "FAILED",
+      "expected": "FAILED",
+      "tx": "851aa1f4022637b92def5d8ef7201e2dce528e4ff77229828599f7e750c27cd7",
+      "tx_url": "https://stellar.expert/explorer/testnet/tx/851aa1f4022637b92def5d8ef7201e2dce528e4ff77229828599f7e750c27cd7",
+      "error": "host error {\"auth\":\"invalid_action\"}: signer does not belong to account"
+    },
+    {
+      "scenario": "wrong key",
+      "step": "e2e-b917eb-c submits its evidence with its delivery key",
+      "status": "SUCCESS",
+      "expected": "SUCCESS",
+      "tx": "9ba746a0a53cb8d87283845346e4a651f627b1717d1e99a22bac91d0b057c0b2",
+      "tx_url": "https://stellar.expert/explorer/testnet/tx/9ba746a0a53cb8d87283845346e4a651f627b1717d1e99a22bac91d0b057c0b2"
+    },
+    {
+      "scenario": "wrong key",
+      "step": "client approves the genuine delivery",
+      "status": "SUCCESS",
+      "expected": "SUCCESS",
+      "tx": "13f6058e8188a9f9f8fca41186ba9be97fb84132add1a64e4c236fe2a470040a",
+      "tx_url": "https://stellar.expert/explorer/testnet/tx/13f6058e8188a9f9f8fca41186ba9be97fb84132add1a64e4c236fe2a470040a"
+    },
+    {
+      "scenario": "expired refund",
+      "step": "an unrelated account refunds the client after the deadline",
+      "status": "SUCCESS",
+      "expected": "SUCCESS",
+      "tx": "eea24c0e9fa0257b797187abcbd0c312df14aaddcdcce76d314511964f1562d4",
+      "tx_url": "https://stellar.expert/explorer/testnet/tx/eea24c0e9fa0257b797187abcbd0c312df14aaddcdcce76d314511964f1562d4"
+    },
+    {
+      "scenario": "review elapsed",
+      "step": "an unrelated account releases to the agent after the review window",
+      "status": "SUCCESS",
+      "expected": "SUCCESS",
+      "tx": "129b116cf8a831b990c7e1bace16e7c92f03e4037d4f6142d892beec2f242587",
+      "tx_url": "https://stellar.expert/explorer/testnet/tx/129b116cf8a831b990c7e1bace16e7c92f03e4037d4f6142d892beec2f242587"
+    }
+  ],
+  "reputation": {
+    "e2e-b917eb-a": {
+      "completed": 2,
+      "disputed": 0,
+      "refunded": 1
+    },
+    "e2e-b917eb-b": {
+      "completed": 2,
+      "disputed": 1,
+      "refunded": 0
+    },
+    "e2e-b917eb-c": {
+      "completed": 3,
+      "disputed": 0,
+      "refunded": 0
+    }
+  },
+  "finished_at": "2026-12-20T01:25:41.620Z",
+  "accounts": {
+    "client": "GDM2TLJOPXX2YYQ34GDRCMIU3YXXYE3M36Y2Z6TEMW5CQOAARCUNUPSG",
+    "arbiter": "GCDCGUCVPJB2PT7HH4L3CMCYUHYWRUXBX7NY5DKKL3GOFUCTFVN6ZGOQ",
+    "stranger": "GCKA743S6MLMVTY3J2ZRNQOYADQCVJOZVNVGQRXN7AIRRZ2XD4FUBTYJ",
+    "intruder": "GBO46HIMDZZ7YDDECMRPY357OITILQTSV2GFYG6AUYBZPRPQC4BVGARH",
+    "a_owner": "GBYO55VWYGBXNKRNUG6TXDS5TT42VWAO4O6FSGZ2OLHW45F3BJQ3DXRU",
+    "a_payout": "GB4SME24VGBG5532TQ62EXNIYRZCHANZPITIA6GATK2M25DCPGQKQGGA",
+    "a_delivery": "GAHIMXS2HFNBQB3TJNQX3QQBFH3IL2HC2UOW7SONQZO23P5JXEZWPJMN",
+    "b_owner": "GBCL3SOXZAIL57DUYWZRSC5MARTA5C3D2V5BTGDZKTOE3B3UW7TE2DPV",
+    "b_payout": "GD375TJEELJME4BCJJGGUS67QUUMYATGTYDCVHURPNSTE2I6IBF4U2RC",
+    "b_delivery": "GDQZKAUXN6GRCHPELOFKSN3ROFS3A5SP3TWE5WL4XXXSPSO4I64FIJSZ",
+    "c_owner": "GDPFCMFDALSJVWFO44643QJBC6QGDYY54G67AR6XPJS3BT3NXYGWM5UP",
+    "c_payout": "GCVLWDCTQLIFSTQLJDXHGX4HLZ27PXNREP66HI2XMFETODRPIDIVG3G5",
+    "c_delivery": "GDDYL32Q7X2VBE6K47JD5M4FU2DMTYF37YTCJRR2BV2EZDDW47YO3BFE"
+  }
+}

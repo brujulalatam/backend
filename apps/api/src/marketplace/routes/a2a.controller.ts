@@ -52,7 +52,7 @@ export class A2AController {
   private async failWithRefund(taskId: string, message: string): Promise<never> {
     if (taskId) {
       try {
-        const orchestrator = this.orchestrator.keypair();
+        const orchestrator = this.orchestrator.settlementKeypair();
         if (orchestrator) {
           const refundTx = await this.escrow.refundEscrow(orchestrator, taskId);
           throw new HttpError(502, { error: message, refund_tx: refundTx, escrow_task_id: taskId });
@@ -95,7 +95,7 @@ export class A2AController {
   private async settleFlat(taskId: string, stroops: number, label: string): Promise<Record<string, unknown> | null> {
     if (!taskId) return null;
     try {
-      const orchestrator = this.orchestrator.keypair();
+      const orchestrator = this.orchestrator.settlementKeypair();
       if (!orchestrator) return null;
       const settleTx = await this.escrow.settleEscrow(orchestrator, taskId, stroops);
       return { settle_tx: settleTx, actual_cost_usdc: fixed7(stroops / 10_000_000), escrow_task_id: taskId };

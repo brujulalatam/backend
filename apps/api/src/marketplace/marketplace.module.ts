@@ -8,6 +8,9 @@ import { WalletAuthGuard, X402Guard } from '@/marketplace/http/guards';
 import { AuthGate, FrontDoorOriginGate, SecurityHeaders } from '@/marketplace/http/middlewares';
 import { RateLimiter } from '@/marketplace/http/rate-limiter';
 import { MarketplaceRouterFilter } from '@/marketplace/http/router-exception.filter';
+import { DeliveryService } from '@/marketplace/escrow-v2/delivery.service';
+import { EscrowKeeper } from '@/marketplace/escrow-v2/escrow-keeper';
+import { EscrowEventIndexer } from '@/marketplace/escrow-v2/event-indexer';
 import { McpClient } from '@/marketplace/mcp/mcp-client';
 import { PmController } from '@/marketplace/pm/pm.controller';
 import { PmService } from '@/marketplace/pm/pm.service';
@@ -15,6 +18,7 @@ import { RefundSweeperScheduler } from '@/marketplace/refunds/refund-sweeper.sch
 import { A2AController } from '@/marketplace/routes/a2a.controller';
 import { AccountController } from '@/marketplace/routes/account.controller';
 import { AgentsController } from '@/marketplace/routes/agents.controller';
+import { EscrowV2Controller } from '@/marketplace/routes/escrow-v2.controller';
 import { HebbianController } from '@/marketplace/routes/hebbian.controller';
 import { HireController } from '@/marketplace/routes/hire.controller';
 import { StellarHealth, SystemController } from '@/marketplace/routes/system.controller';
@@ -26,6 +30,8 @@ import { EvidenceClient } from '@/marketplace/stellar/evidence';
 import { Identity8004, StellarAccounts } from '@/marketplace/stellar/identity';
 import { Orchestrator } from '@/marketplace/stellar/orchestrator';
 import { ToolRegistry } from '@/marketplace/stellar/tool-registry';
+import { ContractsV2 } from '@/marketplace/stellar/v2/contracts-v2';
+import { EscrowV2Store } from '@/marketplace/store/escrow-v2-store';
 import { TaskRecords } from '@/marketplace/store/task-records';
 import { TaskStore } from '@/marketplace/store/task-store';
 import { EscrowPayments } from '@/marketplace/x402/escrow-payments';
@@ -49,6 +55,7 @@ export const MARKETPLACE_CONTROLLERS = [
   VerifyController,
   HebbianController,
   PmController,
+  EscrowV2Controller,
 ];
 
 @Module({
@@ -78,6 +85,11 @@ export const MARKETPLACE_CONTROLLERS = [
     StellarHealth,
     PmService,
     RefundSweeperScheduler,
+    ContractsV2,
+    EscrowV2Store,
+    EscrowEventIndexer,
+    EscrowKeeper,
+    DeliveryService,
   ],
 })
 export class MarketplaceModule implements NestModule {

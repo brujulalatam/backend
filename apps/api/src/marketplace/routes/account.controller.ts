@@ -7,6 +7,7 @@ import {
   Operation,
   rpc,
   scValToNative,
+  StrKey,
   TransactionBuilder,
 } from '@stellar/stellar-sdk';
 import type { Request } from 'express';
@@ -33,7 +34,9 @@ import { TaskStore } from '@/marketplace/store/task-store';
  */
 const SessionTokenSchema = {
   publicKey: { type: 'str' },
-  challenge: { type: 'str' },
+  challenge: { type: 'str', default: '' },
+  /** A SEP-53 sign-in message from `/api/auth/sep53-challenge`, signed as is. */
+  message: { type: 'str', default: '' },
   signature: { type: 'str', default: '' },
   signedXdr: { type: 'str', default: '' },
 } as const;
@@ -91,6 +94,36 @@ export class AccountController {
     @Inject(MARKETPLACE_SETTINGS) private readonly settings: MarketplaceSettings,
   ) {}
 
+  /**
+   * A SEP-53 sign-in message for `public_key`, naming the audience it signs in to (the `audience` parameter, or
+   * the request's Origin), this network, a nonce and a five-minute expiry. Sign it with the wallet's
+   * `signMessage` and send it to `POST /api/auth/session` as `{ publicKey, message, signature }`.
+   */
+  @Get('auth/sep53-challenge')
+  sep53Challenge(
+    @Query('public_key') publicKeyParam: unknown,
+    @Query('audience') audienceParam: unknown,
+    @Req() req: Request,
+  ): Record<string, unknown> {
+    const publicKey = typeof publicKeyParam === 'string' ? publicKeyParam.trim() : '';
+    if (!StrKey.isValidEd25519PublicKey(publicKey)) throw new HttpError(400, 'public_key must be a G... address');
+    const requested = typeof audienceParam === 'string' && audienceParam ? audienceParam : (req.header('origin') ?? '');
+    const audience = requested.trim().replace(/\/+$/, '');
+    if (!this.settings.escrowV2.authAudiences.includes(audience)) {
+      throw new HttpError(400, `audience must be one of: ${this.settings.escrowV2.authAudiences.join(', ')}`);
+    }
+    const { message, fields } = this.walletAuth.signIn.issue(publicKey, audience, this.settings.stellar.network);
+    return {
+      message,
+      nonce: fields.nonce,
+      audience,
+      network: fields.network,
+      issued_at: fields.issuedAt,
+      expires_at: fields.expiresAt,
+      expires_in: fields.expiresAt - fields.issuedAt,
+    };
+  }
+
   @Get('auth/challenge')
   challenge(): Record<string, unknown> {
     return { challenge: this.walletAuth.challenges.issue('', 'message'), expires_in: CHALLENGE_TTL_SECONDS };
@@ -129,8 +162,12 @@ export class AccountController {
   async session(@Req() req: Request): Promise<Record<string, unknown>> {
     const body = validateBody(SessionTokenSchema, req.body);
     this.limiter.hit(req, 'auth/session', '30/hour');
-    await this.walletAuth.validateSignedChallenge(body.publicKey, body.challenge, body.signature, body.signedXdr);
-    await this.store.claimNonce(`auth-challenge-2-${body.challenge}`);
+    if (body.message) {
+      await this.walletAuth.validateSignInMessage(body.publicKey, body.message, body.signature);
+    } else {
+      await this.walletAuth.validateSignedChallenge(body.publicKey, body.challenge, body.signature, body.signedXdr);
+      await this.store.claimNonce(`auth-challenge-2-${body.challenge}`);
+    }
     const { token, expiresIn } = this.tokens.issue(body.publicKey);
     return { token, expires_in: expiresIn, token_type: 'Bearer' };
   }

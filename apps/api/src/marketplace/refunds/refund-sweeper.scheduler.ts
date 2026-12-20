@@ -6,13 +6,13 @@ import { EscrowClient } from '@/marketplace/stellar/escrow';
 import { StellarChain } from '@/marketplace/stellar/chain';
 import { sweepExpiredRefunds } from '@/marketplace/refunds/refund-sweeper';
 import { TaskStore } from '@/marketplace/store/task-store';
+import { EscrowKeeper } from '@/marketplace/escrow-v2/escrow-keeper';
 
 /**
  * Background jobs of the original lifespan: the refund sweeper loop and the
  * RPC warm-up.
  *
- * Every 60 seconds: refund expired escrows (only when the orchestrator key is
- * configured), then delete old tasks (24 h; financially open ones are kept)
+ * Every 60 seconds: refund expired v1 escrows, then delete old tasks (24 h; financially open ones are kept)
  * and expired nonces (5 min). The first cycle runs 60 seconds after boot.
  * Errors are logged and never stop the loop.
  */
@@ -28,6 +28,7 @@ export class RefundSweeperScheduler implements OnApplicationBootstrap, OnModuleD
     private readonly store: TaskStore,
     private readonly escrow: EscrowClient,
     private readonly orchestrator: Orchestrator,
+    private readonly keeper: EscrowKeeper,
     private readonly chain: StellarChain,
     @Inject(MARKETPLACE_SETTINGS) private readonly settings: MarketplaceSettings,
   ) {}
@@ -61,10 +62,12 @@ export class RefundSweeperScheduler implements OnApplicationBootstrap, OnModuleD
     if (this.running) return;
     this.running = true;
     try {
-      const orchestrator = this.orchestrator.keypair();
-      if (orchestrator) {
-        const result = await sweepExpiredRefunds(this.store, orchestrator, {
-          refundFn: (_kp, taskId) => this.escrow.refundEscrow(orchestrator, taskId),
+      // `refund_to_client` is permissionless after the deadline, so a plain fee-paying account does it: the
+      // keeper when configured, the orchestrator only while the legacy settlement is on.
+      const signer = this.keeper.keypair() ?? this.orchestrator.settlementKeypair();
+      if (signer) {
+        const result = await sweepExpiredRefunds(this.store, signer, {
+          refundFn: (_kp, taskId) => this.escrow.refundEscrow(signer, taskId),
           statusFn: (taskId) => this.escrow.getEscrowStatus(taskId),
           maxPerSweep: this.settings.refundSweeperMaxPerCycle,
           retryIntervalSeconds: this.settings.refundSweeperRetryIntervalSeconds,

@@ -1,0 +1,63 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/brujulalatam/backend/blob/main/docs/evidence-format.schema.json",
+  "title": "Brújula evidence document (brujula-evidence/1)",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["format", "network", "escrow_contract", "task_id", "agent", "deliverable", "tests", "verdict", "created_at"],
+  "properties": {
+    "format": { "const": "brujula-evidence/1" },
+    "network": { "enum": ["testnet", "public"] },
+    "escrow_contract": { "type": "string", "pattern": "^C[A-Z2-7]{55}$" },
+    "task_id": { "type": "string", "minLength": 1, "maxLength": 64 },
+    "agent": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["handle", "delivery_key"],
+      "properties": {
+        "handle": { "type": "string", "minLength": 1 },
+        "delivery_key": { "type": "string", "pattern": "^G[A-Z2-7]{55}$" }
+      }
+    },
+    "deliverable": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sha256", "size", "files"],
+      "properties": {
+        "sha256": { "$ref": "#/$defs/sha256" },
+        "size": { "type": "integer", "minimum": 0 },
+        "files": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["path", "sha256", "size"],
+            "properties": {
+              "path": { "type": "string", "minLength": 1, "maxLength": 255, "pattern": "^[\\x20-\\x7e]+$" },
+              "sha256": { "$ref": "#/$defs/sha256" },
+              "size": { "type": "integer", "minimum": 0 }
+            }
+          }
+        }
+      }
+    },
+    "tests": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "passed", "detail"],
+        "properties": {
+          "name": { "type": "string", "minLength": 1 },
+          "passed": { "type": "boolean" },
+          "detail": { "type": "string" }
+        }
+      }
+    },
+    "verdict": { "enum": ["passed", "failed"] },
+    "created_at": { "type": "string", "format": "date-time" }
+  },
+  "$defs": {
+    "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+  }
+}

@@ -239,7 +239,7 @@ export class TeamController {
               if (tool) splits.push([agent.public_key as string, tool.rate_stroops]);
             }
           }
-          const orchestrator = this.orchestrator.keypair();
+          const orchestrator = this.orchestrator.settlementKeypair();
           if (orchestrator && splits.length) {
             const settleTx = await this.escrow.settleTeamEscrow(orchestrator, taskId, splits);
             await this.records.update(taskId, { settled: 1 });

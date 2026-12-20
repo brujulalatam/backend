@@ -7,6 +7,7 @@ import { HttpError } from '@/marketplace/http/errors';
 import { SESSION_TOKENS, SessionTokenError, type SessionTokens } from '@/marketplace/auth/session-tokens';
 import { verifyWalletSignature } from '@/marketplace/auth/wallet-signature';
 import { AuthChallenges } from '@/marketplace/auth/challenges';
+import { SignInMessages } from '@/marketplace/auth/sign-in-message';
 import { TaskStore } from '@/marketplace/store/task-store';
 
 /**
@@ -28,6 +29,8 @@ function memoText(memo: Memo): string | null {
 export class WalletAuthService {
   /** Issues and recognises the server's own sign-in challenges (`/api/auth/challenge*`). */
   readonly challenges: AuthChallenges;
+  /** Issues and checks SEP-53 sign-in messages (`/api/auth/sep53-challenge`). */
+  readonly signIn: SignInMessages;
 
   constructor(
     private readonly store: TaskStore,
@@ -35,6 +38,31 @@ export class WalletAuthService {
     @Inject(MARKETPLACE_SETTINGS) private readonly settings: MarketplaceSettings,
   ) {
     this.challenges = new AuthChallenges(tokens.deriveKey('wallet-auth-challenge'));
+    this.signIn = new SignInMessages(tokens.deriveKey('wallet-sep53-sign-in'));
+  }
+
+  /**
+   * Validate a SEP-53 sign-in: the message must be one this server issued for this account, an accepted
+   * audience and this network, inside its five-minute window, signed by the account's key, and not used before.
+   * Throws `HttpError` (401 for a message that is not valid now, 403 for a bad signature).
+   */
+  async validateSignInMessage(publicKey: string, message: string, signature: string): Promise<void> {
+    if (!publicKey || !message || !signature) throw new HttpError(400, 'Missing publicKey, message or signature');
+    const problem = this.signIn.problem(
+      message,
+      publicKey,
+      this.settings.escrowV2.authAudiences,
+      this.settings.stellar.network,
+    );
+    if (problem) throw new HttpError(401, problem);
+    if (!verifyWalletSignature(publicKey, message, signature)) throw new HttpError(403, 'Invalid wallet signature');
+    const nonce = /^Nonce: (.+)$/m.exec(message)?.[1] ?? '';
+    if (!(await this.store.claimNonce(`sep53-${nonce}`))) throw new HttpError(401, 'This sign-in message was already used');
+  }
+
+  /** Whether the opaque-challenge sign-ins (`/api/auth/challenge`, `/api/auth/challenge-tx`) are still accepted. */
+  get legacyChallengesEnabled(): boolean {
+    return this.settings.legacyWalletChallenges;
   }
 
   /**
@@ -53,6 +81,9 @@ export class WalletAuthService {
     signature: string,
     signedXdr: string,
   ): Promise<void> {
+    if (!this.settings.legacyWalletChallenges) {
+      throw new HttpError(410, 'Opaque challenges are retired: sign in with /api/auth/sep53-challenge');
+    }
     if (!publicKey || !challenge) throw new HttpError(400, 'Missing publicKey or challenge');
     if (!signature && !signedXdr) throw new HttpError(400, 'Missing signature or signedXdr');
     if (!this.challenges.verify(challenge, publicKey)) {
@@ -143,6 +174,7 @@ export class WalletAuthService {
     let challenge: unknown;
     let signature: unknown;
     let signedXdr: unknown;
+    let message: unknown;
     try {
       const data: unknown = JSON.parse(pyB64decode(header).toString('utf8'));
       if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error('not an object');
@@ -151,8 +183,13 @@ export class WalletAuthService {
       challenge = record.challenge ?? '';
       signature = record.signature ?? '';
       signedXdr = record.signedXdr ?? '';
+      message = record.message ?? '';
     } catch {
       throw new HttpError(400, 'Malformed X-Wallet-Auth header');
+    }
+    if (message) {
+      await this.validateSignInMessage(String(publicKey ?? ''), String(message), String(signature ?? ''));
+      return String(publicKey);
     }
     await this.validateSignedChallenge(
       String(publicKey ?? ''),

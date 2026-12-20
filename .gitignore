@@ -13,3 +13,6 @@ target/
 .DS_Store
 .idea/
 .vscode/
+
+# Testnet e2e accounts (secret seeds of throwaway testnet keys)
+contracts/.e2e/

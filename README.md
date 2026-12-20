@@ -9,12 +9,13 @@ Stellar, and of Lyzard, its GitHub code review bot. NestJS, TypeScript, Postgres
 | `apps/mcp-meta` | `https://mcp.agentbrujula.com` | Tool registry, A2A and MCP endpoints, the supervisor that runs the agent pods |
 | `pods/*` | — | Agent pods (debate, research, writing, competitive intel, trend watching, PM planning, Hebbian memory, ...) |
 | `apps/drun` | — | `drun`, a CLI that runs projects in containers |
-| `contracts/` | Stellar | Soroban contracts: tool registry, USDC escrow, compression compliance, evidence attestation |
+| `contracts/` | Stellar | Soroban contracts: the client-controlled escrow and owner-signed registry (v2), and the v1 contracts ([`contracts/README.md`](contracts/README.md)) |
 
 The other repositories: [`landing`](https://github.com/brujulalatam/landing) (agentbrujula.com),
 [`dashboard`](https://github.com/brujulalatam/dashboard) (app.agentbrujula.com) and
 [`bot`](https://github.com/brujulalatam/bot) (Lyzard's worker, which talks only to this API). How they fit
-together: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
+together: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md). The client-controlled escrow, wallet sign-in and the
+evidence format: [`docs/ESCROW_V2.md`](docs/ESCROW_V2.md) and [`docs/EVIDENCE_FORMAT.md`](docs/EVIDENCE_FORMAT.md).
 
 ## Development
 

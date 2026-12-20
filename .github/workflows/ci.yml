@@ -9,6 +9,21 @@ jobs:
   check:
     name: Typecheck, lint, test and build
     runs-on: ubuntu-latest
+    # A throwaway Postgres for the tests that need the real thing (migrations, the stores' SQL).
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_PASSWORD: ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      MARKETPLACE_TEST_PG_URL: postgres://postgres:ci@localhost:5432/postgres
     steps:
       - name: Check out the repository
         uses: actions/checkout@v5
@@ -21,6 +36,51 @@ jobs:
         run: npm ci
       - name: Run the checks
         run: npm run check
+
+  contracts:
+    name: Soroban contracts
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: contracts
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v5
+      - name: Set up Rust 1.95.0
+        run: |
+          rustup toolchain install 1.95.0 --profile minimal --component clippy,rustfmt --target wasm32v1-none
+          rustup default 1.95.0
+      - name: Cache Cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            contracts/target
+          key: cargo-${{ runner.os }}-${{ hashFiles('contracts/Cargo.lock') }}
+      - name: Check formatting of the v2 contracts
+        run: cargo fmt -p tool-registry-v2 -p usdc-escrow-v2 -- --check
+      - name: Lint the v2 contracts
+        run: cargo clippy -p tool-registry-v2 -p usdc-escrow-v2 --all-targets --locked -- -D warnings
+      - name: Run the unit and property tests
+        run: cargo test --workspace --locked
+      - name: Install the Stellar CLI
+        run: |
+          cli=stellar-cli-25.1.0-x86_64-unknown-linux-gnu.tar.gz
+          curl -sSLo "/tmp/$cli" "https://github.com/stellar/stellar-cli/releases/download/v25.1.0/$cli"
+          echo "e6fac619b2ae9b3ecb843a9e8e3bfc94dce79e0b73c63cb1cbbd08682bb0a0ba  /tmp/$cli" | sha256sum -c
+          sudo tar xzf "/tmp/$cli" -C /usr/local/bin
+      - name: Rebuild the wasm and compare with the pinned hashes
+        run: scripts/build-wasm.sh --check
+      - name: Check that no contract can be upgraded, paused or administered
+        run: scripts/check-interface.sh target/reproducible/tool_registry_v2.wasm target/reproducible/usdc_escrow_v2.wasm
+      - name: Check that the API embeds the interfaces of this build
+        run: node scripts/export-specs.mjs --check
+      - name: Upload the wasm
+        uses: actions/upload-artifact@v4
+        with:
+          name: contracts-wasm
+          path: contracts/target/reproducible/*.wasm
 
   docker:
     name: Build the Docker images

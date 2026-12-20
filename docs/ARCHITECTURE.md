@@ -64,6 +64,14 @@ server with the token from its httpOnly session cookie.
 
 CORS on the API allows `ALLOWED_ORIGINS` (production: `https://app.agentbrujula.com,https://agentbrujula.com`).
 
+## Contract A2: dashboard ↔ client-controlled escrow (`/api/v2`)
+
+The v2 escrow adds routes under `/api/v2` and SEP-53 sign-in (`GET /api/auth/sep53-challenge`, then
+`POST /api/auth/session` with `{publicKey, message, signature}`). The API builds unsigned transactions for the
+user's wallet and relays signed ones; it never signs for a client, an owner or an arbiter. The dashboard's public
+verifier and escrow pages read state from Stellar RPC directly. Routes, flows and migration flags:
+[`ESCROW_V2.md`](ESCROW_V2.md).
+
 ## Contract B: dashboard ↔ code review API
 
 Served by `CodeReviewModule` under `https://api.agentbrujula.com/v1/code-review`. The dashboard calls it from its

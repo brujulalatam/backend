@@ -1,0 +1,19 @@
+[package]
+name = "usdc-escrow-v2"
+version = "0.2.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "Client-controlled USDC escrow for Agent Brújula: terms fixed at funding, client approval, time-outs anyone can call and disputes resolved by both parties or an arbiter they both accepted"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+doctest = false
+
+[dependencies]
+soroban-sdk = { workspace = true }
+
+[dev-dependencies]
+soroban-sdk = { workspace = true, features = ["testutils"] }
+tool-registry-v2 = { path = "../tool-registry-v2" }
+proptest = "1.7"

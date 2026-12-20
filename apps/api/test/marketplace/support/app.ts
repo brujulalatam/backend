@@ -13,6 +13,8 @@ import { RateLimiter } from '@/marketplace/http/rate-limiter';
 import { MarketplaceModule } from '@/marketplace/marketplace.module';
 import { PmService } from '@/marketplace/pm/pm.service';
 import { RefundSweeperScheduler } from '@/marketplace/refunds/refund-sweeper.scheduler';
+import { EscrowKeeper } from '@/marketplace/escrow-v2/escrow-keeper';
+import { EscrowEventIndexer } from '@/marketplace/escrow-v2/event-indexer';
 import { StellarHealth } from '@/marketplace/routes/system.controller';
 import { StellarChain } from '@/marketplace/stellar/chain';
 import { ToolRegistry, type ToolEntry } from '@/marketplace/stellar/tool-registry';
@@ -83,6 +85,7 @@ export class FakeChain extends StellarChain {
     | 'getHealth'
     | 'getLatestLedger'
     | 'getLedgerEntries'
+    | 'getEvents'
     | 'prepareTransaction',
     Mock
   > = {
@@ -93,6 +96,7 @@ export class FakeChain extends StellarChain {
     getHealth: vi.fn(async () => ({ status: 'healthy' })),
     getLatestLedger: vi.fn(),
     getLedgerEntries: vi.fn(),
+    getEvents: vi.fn(async () => ({ events: [], latestLedger: 1, cursor: '' })),
     prepareTransaction: vi.fn(),
   };
   readonly horizonStub: Record<'loadAccount' | 'submitTransaction', Mock> = {
@@ -122,6 +126,11 @@ export const BASE_ENV: Record<string, string | undefined> = {
   X402_ESCROW_CONTRACT: 'CAMPNA3TNE23UYM5WSTXHQWA5HGU7HL6M2T64R5VNQT5PJS6UBIXOCCO',
   X402_USDC_ADDRESS: 'CDUQPQI6SCMDBWK4ZKBMJGMGSJHHO5ARKDW45M7GJSEFNC44RUPD2WJQ',
   ORCHESTRATOR_SECRET_KEY: undefined,
+  // The suite exercises the legacy v1 flow; its own tests switch it off.
+  LEGACY_ORCHESTRATOR_SETTLEMENT: 'true',
+  KEEPER_SECRET_KEY: undefined,
+  AGENT_DELIVERY_SECRETS: undefined,
+  AUTH_AUDIENCES: 'https://app.test',
   SESSION_TOKEN_SECRET: 'test-session-secret-0123456789abcdef-0123456789',
   MCP_META_URL: 'http://mcp.test',
   MCP_META_API_KEY: undefined,
@@ -199,7 +208,11 @@ export async function createMarketplaceApp(
     .overrideProvider(StellarChain)
     .useValue(chain)
     .overrideProvider(RefundSweeperScheduler)
-    .useValue({});
+    .useValue({})
+    .overrideProvider(EscrowKeeper)
+    .useValue({})
+    .overrideProvider(EscrowEventIndexer)
+    .useValue({ runCycle: async () => 0 });
   if (options.override) builder = options.override(builder);
   const moduleRef = await builder.compile();
   // As main.ts builds it: raw body kept, 25 MB JSON limit, CORS exposing the x402 headers.

@@ -1,13 +1,21 @@
 import { Inject, Injectable } from '@nestjs/common';
+import { Asset } from '@stellar/stellar-sdk';
 import { fixed7, pyB64decode, pyJsonDumps, sleep } from '@/marketplace/common/py';
 import { MARKETPLACE_SETTINGS, type MarketplaceSettings } from '@/marketplace/config/settings';
 import { HttpError } from '@/marketplace/http/errors';
 import { fetchWithTimeout, StellarChain } from '@/marketplace/stellar/chain';
 import { TaskStore } from '@/marketplace/store/task-store';
 import { pyFloatStr, pyRound } from '@/marketplace/common/py';
+import { waitForTxConfirmation } from '@/marketplace/stellar/soroban';
+import { PaymentTransactionError, verifyPaymentTransaction } from '@/marketplace/x402/payment-transaction';
 
 /**
  * The x402 payment gate. Port of `research_agent.x402_middleware`.
+ *
+ * A PAYMENT-SIGNATURE that carries `transaction` (a signed USDC transfer, the "exact" scheme) is verified here,
+ * from the signed bytes only (`verifyPaymentTransaction`), then sent to the network by this server; the
+ * facilitator is not consulted. A PAYMENT-SIGNATURE that only names `txHash` (a payment already on chain) keeps
+ * the original path below.
  *
  * No `PAYMENT-SIGNATURE` → 402 with `PAYMENT-REQUIRED` (base64 JSON quote).
  * With one: verify through the facilitator; if it is unreachable, fall back
@@ -66,14 +74,49 @@ interface HorizonOperation {
   to?: string;
   from?: string;
   asset_code?: string;
+  asset_issuer?: string;
   amount?: string;
   asset_balance_changes?: {
     type?: string;
     to?: string;
     from?: string;
     asset_code?: string;
+    asset_issuer?: string;
     amount?: string;
   }[];
+}
+
+/** The token a payment must move: the Stellar Asset Contract id, on the network of `passphrase`. */
+export interface ExpectedToken {
+  contractId: string;
+  passphrase: string;
+}
+
+/**
+ * Whether code + issuer is exactly the expected token. A code alone proves nothing: anyone can issue an asset
+ * named USDC. The Stellar Asset Contract id is derived from code, issuer and network, so it pins all three.
+ */
+function isToken(code: string | undefined, issuer: string | undefined, token: ExpectedToken): boolean {
+  if (!code || !issuer) return false;
+  try {
+    return new Asset(code, issuer).contractId(token.passphrase) === token.contractId;
+  } catch {
+    return false;
+  }
+}
+
+/** A decimal USDC string (as quoted) in base units, rounded up so a payment never covers less than the quote. */
+export function quoteToUnits(text: string): bigint {
+  const trimmed = text.trim();
+  const plain = /^(\d+)(?:\.(\d+))?$/.exec(trimmed);
+  if (plain) {
+    const digits = plain[2] ?? '';
+    const units = BigInt(plain[1]!) * 10_000_000n + BigInt(digits.slice(0, 7).padEnd(7, '0'));
+    return /[1-9]/.test(digits.slice(7)) ? units + 1n : units;
+  }
+  const value = Number(trimmed);
+  if (!Number.isFinite(value) || value < 0) throw new Error(`invalid quote ${text}`);
+  return BigInt(Math.ceil(value * 10_000_000));
 }
 
 /** Python `float(x)` for a Horizon amount string; null when it would raise. */
@@ -96,18 +139,21 @@ export function transferToRecipient(
   payTo: string,
   expectedAmount: number,
   expectedAsset: string,
+  expectedToken?: ExpectedToken,
 ): { amount: number; payer: string } | null {
   for (const change of op.asset_balance_changes ?? []) {
     if (change.type !== 'transfer') continue;
     if (change.to !== payTo) continue;
     if (expectedAsset && change.asset_code !== expectedAsset) continue;
+    if (expectedToken && !isToken(change.asset_code, change.asset_issuer, expectedToken)) continue;
     const moved = pyFloat(pyGet(change, 'amount', '0'));
     if (moved === null) continue;
     if (moved < expectedAmount) continue;
     return { amount: moved, payer: change.from ?? '' };
   }
   if (op.type === 'payment' && op.to === payTo) {
-    if (!expectedAsset || op.asset_code === expectedAsset) {
+    const tokenMatches = !expectedToken || isToken(op.asset_code, op.asset_issuer, expectedToken);
+    if (tokenMatches && (!expectedAsset || op.asset_code === expectedAsset)) {
       const moved = pyFloat(pyGet(op, 'amount', '0'));
       if (moved === null) return null;
       if (moved >= expectedAmount) return { amount: moved, payer: op.from ?? '' };
@@ -126,6 +172,12 @@ export class X402Service {
 
   get enabled(): boolean {
     return this.settings.x402.enabled;
+  }
+
+  /** The configured USDC contract, which a payment found on Horizon must have moved (not just any "USDC"). */
+  private expectedToken(): ExpectedToken | undefined {
+    const contractId = this.settings.x402.usdcAddress;
+    return contractId ? { contractId, passphrase: this.settings.stellar.passphrase } : undefined;
   }
 
   /** The facilitator's `/verify`. Throws on network errors and non-2xx answers. */
@@ -171,7 +223,7 @@ export class X402Service {
     if (required === null) return { success: false, reason: 'bad_expected_amount' };
 
     for (const op of records) {
-      const transfer = transferToRecipient(op, payTo, required, expectedAsset);
+      const transfer = transferToRecipient(op, payTo, required, expectedAsset, this.expectedToken());
       if (!transfer) continue;
       return {
         success: true,
@@ -253,6 +305,10 @@ export class X402Service {
       }
     })();
 
+    if (sigData && typeof sigData.transaction === 'string' && sigData.transaction) {
+      return this.settleSignedTransfer(sigData, payTo, quotedMinimum, paymentRequiredB64, options);
+    }
+
     let result: VerificationResult | null = null;
     try {
       result = await this.callFacilitatorVerify(paymentSignature, paymentRequiredB64);
@@ -309,5 +365,68 @@ export class X402Service {
       txHash: String(result.txHash ?? ''),
       paymentResponse,
     };
+  }
+
+  /**
+   * The "exact" scheme: verify the signed transfer from its bytes, bind it to the caller, claim its hash once,
+   * then send it and wait for the ledger. Throws `HttpError` (402 for a payment that does not pay the quote or
+   * fails on chain, 403 for someone else's payment or a replay).
+   */
+  private async settleSignedTransfer(
+    sigData: Record<string, unknown>,
+    payTo: string,
+    quotedMinimum: string,
+    paymentRequiredB64: string,
+    options: GateOptions,
+  ): Promise<PaymentContext> {
+    const token = this.settings.x402.usdcAddress;
+    if (!token) throw new HttpError(503, 'X402_USDC_ADDRESS is not configured');
+    const server = this.chain.rpc();
+    let currentLedger: number | undefined;
+    try {
+      currentLedger = (await server.getLatestLedger()).sequence;
+    } catch {
+      currentLedger = undefined;
+    }
+    let verified;
+    try {
+      verified = verifyPaymentTransaction(String(sigData.transaction), {
+        passphrase: this.settings.stellar.passphrase,
+        token,
+        payTo,
+        minAmount: quoteToUnits(quotedMinimum),
+        currentLedger,
+      });
+    } catch (error) {
+      if (error instanceof PaymentTransactionError) {
+        throw new HttpError(402, `Payment rejected: ${error.message}`, { 'PAYMENT-REQUIRED': paymentRequiredB64 });
+      }
+      throw error;
+    }
+    const callerWallet = options.callerWallet ?? '';
+    if (callerWallet && verified.payer !== callerWallet) {
+      throw new HttpError(403, 'Payment was made by a different wallet than the authenticated one');
+    }
+    const escrowTaskId = String(sigData.task_id ?? '');
+    await options.beforeClaim?.({
+      escrowTaskId,
+      walletAddress: verified.payer,
+      callerWallet,
+      txHash: verified.hash,
+      quotedMinimum,
+    });
+    if (!(await this.store.claimNonce(`x402-payment:${verified.hash}`))) throw new HttpError(403, 'Replay detected');
+    try {
+      const sent = await server.sendTransaction(verified.tx);
+      if (sent.status === 'ERROR') throw new Error('rejected by the network');
+      const confirmation = await waitForTxConfirmation(server, sent.hash, 30, 1);
+      if (confirmation.status !== 'SUCCESS') throw new Error(confirmation.error ?? confirmation.status);
+    } catch (error) {
+      throw new HttpError(402, `Payment transaction failed on chain: ${(error as Error).message}`, {
+        'PAYMENT-REQUIRED': paymentRequiredB64,
+      });
+    }
+    const paymentResponse = Buffer.from(pyJsonDumps({ success: true, txHash: verified.hash }), 'utf8').toString('base64');
+    return { escrowTaskId, walletAddress: verified.payer, callerWallet, txHash: verified.hash, paymentResponse };
   }
 }

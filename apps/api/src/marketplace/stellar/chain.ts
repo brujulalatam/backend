@@ -20,6 +20,7 @@ export type SorobanRpc = Pick<
   | 'getHealth'
   | 'getLedgerEntries'
   | 'getLatestLedger'
+  | 'getEvents'
 >;
 
 export type HorizonClient = Pick<Horizon.Server, 'loadAccount' | 'submitTransaction'>;

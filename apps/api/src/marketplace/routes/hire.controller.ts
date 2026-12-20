@@ -541,7 +541,7 @@ export class HireController {
 
     let attestation: Record<string, unknown> | null = null;
     if (escrowOpen()) {
-      const orchestrator = this.orchestrator.keypair();
+      const orchestrator = this.orchestrator.settlementKeypair();
       if (orchestrator) {
         try {
           // The agent named in the attestation is the one the escrow entry will pay.
@@ -599,7 +599,7 @@ export class HireController {
             const tool = findTool(await this.registry.listActiveFull(), task.agent_handle);
             if (tool) actualStroops = tool.rate_stroops * Math.max(calledTools.length, 1);
           }
-          const orchestrator = this.orchestrator.keypair();
+          const orchestrator = this.orchestrator.settlementKeypair();
           if (orchestrator && actualStroops > 0) {
             const settleTx = await this.escrow.settleEscrow(orchestrator, taskId, actualStroops);
             // As in the original: marked settled once the settle call returns, whatever its status.
@@ -624,7 +624,7 @@ export class HireController {
         (attestation.status === 'SUCCESS' || attestation.status === 'ALREADY_ATTESTED') &&
         attestation.passed === false
       ) {
-        const orchestrator = this.orchestrator.keypair();
+        const orchestrator = this.orchestrator.settlementKeypair();
         if (orchestrator) {
           try {
             const r = await this.escrow.refundEscrow(orchestrator, taskId);

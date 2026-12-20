@@ -10,6 +10,8 @@ import { x402Unit } from '@test/marketplace/auth/helpers';
  */
 const HORIZON = 'https://horizon-testnet.stellar.org';
 const PAY_TO = 'GESCROW00000000000000000000000000000000000000000000000000';
+/** The issuer behind X402_USDC_ADDRESS in BASE_ENV (its Stellar Asset Contract on testnet). */
+const USDC_ISSUER = 'GAT6TN4C2ECKUMKZTTRQS65RATLH7W7FG3UYPBQEWTEWL5PET2WR3F6X';
 
 /** Every GET answers 200: `/operations` with `ops`, anything else with the transaction. */
 function mockHorizon(chain: FakeChain, txSuccess: boolean, ops: Record<string, unknown>[]): void {
@@ -20,7 +22,7 @@ function mockHorizon(chain: FakeChain, txSuccess: boolean, ops: Record<string, u
 describe('Horizon fallback', () => {
   it('accepts a classic payment to the right recipient', async () => {
     const { chain, x402 } = x402Unit();
-    mockHorizon(chain, true, [{ type: 'payment', to: PAY_TO, amount: '0.10', asset_code: 'USDC' }]);
+    mockHorizon(chain, true, [{ type: 'payment', to: PAY_TO, amount: '0.10', asset_code: 'USDC', asset_issuer: USDC_ISSUER }]);
     const result = await x402.verifyTxOnHorizon('tx-hash-1', PAY_TO, '0.10', 'USDC');
     expect(result.success).toBe(true);
     expect(result.txHash).toBe('tx-hash-1');
@@ -49,9 +51,17 @@ describe('Horizon fallback', () => {
     expect(result.success).toBe(false);
   });
 
+  it('rejects a look-alike "USDC" from another issuer', async () => {
+    const { chain, x402 } = x402Unit();
+    const fake = 'GCKRS77C3OEUFPE4UEDYPPVS2I7357QNCBUMYTJDLR5PNQNBU2S26RNL';
+    mockHorizon(chain, true, [{ type: 'payment', to: PAY_TO, amount: '0.10', asset_code: 'USDC', asset_issuer: fake }]);
+    const result = await x402.verifyTxOnHorizon('tx-hash-6', PAY_TO, '0.10', 'USDC');
+    expect(result.success).toBe(false);
+  });
+
   it('rejects a failed transaction', async () => {
     const { chain, x402 } = x402Unit();
-    mockHorizon(chain, false, [{ type: 'payment', to: PAY_TO, amount: '0.10', asset_code: 'USDC' }]);
+    mockHorizon(chain, false, [{ type: 'payment', to: PAY_TO, amount: '0.10', asset_code: 'USDC', asset_issuer: USDC_ISSUER }]);
     const result = await x402.verifyTxOnHorizon('tx-hash-5', PAY_TO, '0.10', 'USDC');
     expect(result.success).toBe(false);
   });

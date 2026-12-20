@@ -81,7 +81,7 @@ for (const [label, url] of targets) {
       const applied = await pool.query(
         "SELECT name FROM schema_migrations WHERE module = 'marketplace' ORDER BY name",
       );
-      expect(applied.rows.map((r: { name: string }) => r.name)).toEqual(['0001_initial_schema']);
+      expect(applied.rows.map((r: { name: string }) => r.name)).toEqual(['0001_initial_schema', '0002_escrow_v2']);
     });
 
     it('leaves exactly the production columns, keys and indexes', async () => {
@@ -102,8 +102,11 @@ for (const [label, url] of targets) {
         expect(actual, table).toEqual(columns);
       }
       const keys = await pool.query(
+        // Scoped to this schema: the store tests create their own schemas with the same tables in this database.
         `SELECT conname FROM pg_constraint c JOIN pg_class t ON t.oid = c.conrelid
-          WHERE t.relname IN ('tasks','nonces','mint_history','accounts') ORDER BY conname`,
+           JOIN pg_namespace n ON n.oid = t.relnamespace
+          WHERE n.nspname = current_schema() AND t.relname IN ('tasks','nonces','mint_history','accounts')
+          ORDER BY conname`,
       );
       expect(keys.rows.map((r: { conname: string }) => r.conname)).toEqual([
         'accounts_pkey',
@@ -112,7 +115,8 @@ for (const [label, url] of targets) {
         'tasks_pkey',
       ]);
       const indexes = await pool.query(
-        `SELECT indexname, indexdef FROM pg_indexes WHERE tablename = 'tasks' ORDER BY indexname`,
+        `SELECT indexname, indexdef FROM pg_indexes
+          WHERE schemaname = current_schema() AND tablename = 'tasks' ORDER BY indexname`,
       );
       expect(indexes.rows.map((r: { indexname: string }) => r.indexname)).toEqual([
         'idx_tasks_deadline',

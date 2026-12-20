@@ -280,7 +280,7 @@ export class EscrowV2Store {
     await this.pool.query(
       `INSERT INTO escrow_v2_deliveries (task_id, handle, evidence_hash, evidence_json, deliverable, submit_tx, created_at)
        VALUES ($1, $2, $3, $4, $5, $6, $7)
-       ON CONFLICT (task_id, handle) DO UPDATE SET submit_tx = $6`,
+       ON CONFLICT (task_id, handle) DO UPDATE SET evidence_hash = $3, evidence_json = $4, deliverable = $5, submit_tx = $6`,
       [
         delivery.task_id,
         delivery.handle,

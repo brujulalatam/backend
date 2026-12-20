@@ -54,9 +54,9 @@ refused as arbiter, a submit signed by the wrong key) and writes the transaction
 ## The API (`/api/v2`)
 
 The API builds unsigned transactions, relays signed ones and serves what it indexed. It never signs for a client,
-an agent owner or an arbiter. Every `build` answer is `{ xdr, contract_id, function, source, network_passphrase,
-other_signers }`: the wallet signs `xdr` (and the auth entries of `other_signers`, when there are any) and the
-dashboard sends it to `POST /api/v2/tx` or to any Stellar RPC.
+an agent owner or an arbiter. Every `build` answer holds `{ unsigned_xdr, contract_id, function, source,
+network_passphrase, other_signers }` (plus route-specific fields such as `task_id`): the wallet signs `unsigned_xdr`
+(and the auth entries of `other_signers`, when there are any) and the dashboard sends it to `POST /api/v2/tx` or to any Stellar RPC.
 
 | Route | Auth | Purpose |
 |---|---|---|

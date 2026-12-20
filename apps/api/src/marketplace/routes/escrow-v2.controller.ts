@@ -323,7 +323,7 @@ export class EscrowV2Controller {
     this.requireConfigured();
     const body = validateBody(ActionSchema, req.body);
     this.limiter.hit(req, 'v2-build-action', '30/minute');
-    const action = ESCROW_ACTIONS[body.action];
+    const action = Object.hasOwn(ESCROW_ACTIONS, body.action) ? ESCROW_ACTIONS[body.action] : undefined;
     if (!action) throw new HttpError(400, `Unknown action '${body.action}'`);
     const source = requireAccount(body.source, 'source');
     const escrow = await this.contracts.readOrNull<{ client: string; arbiter: string }>('escrow', 'escrow', { task_id: taskId }, 'NotFound');

@@ -16,8 +16,16 @@ for wasm in "$@"; do
 done
 
 # The only way to replace a contract's code is the update_current_contract_wasm host function.
-if grep -rn "update_current_contract_wasm" tool-registry-v2/src usdc-escrow-v2/src; then
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+set +e
+grep -rn "update_current_contract_wasm" "$root/tool-registry-v2/src" "$root/usdc-escrow-v2/src"
+rc=$?
+set -e
+if [[ $rc -eq 0 ]]; then
   echo "::error::a v2 contract calls update_current_contract_wasm" >&2
+  status=1
+elif [[ $rc -ne 1 ]]; then
+  echo "::error::could not scan the v2 contract sources" >&2
   status=1
 fi
 exit $status

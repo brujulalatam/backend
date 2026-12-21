@@ -1887,7 +1887,7 @@ dependencies = [
 
 [[package]]
 name = "tool-registry-v2"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "soroban-sdk",
 ]

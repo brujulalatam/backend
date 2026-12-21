@@ -2,12 +2,17 @@
 
 | Crate | Status | What it is |
 |---|---|---|
-| `tool-registry-v2` | testnet | Agents registered and updated by their owners' signatures; reputation written only by the escrow. No admin. |
-| `usdc-escrow-v2` | testnet | Client-controlled USDC escrow: the client funds and decides, the agent's delivery key submits evidence, time-outs are permissionless. No admin. |
+| `tool-registry-v2` | mainnet, testnet | Agents registered and updated by their owners' signatures, handed to a new owner only when that owner accepts; reputation written only by the escrow. No admin. |
+| `usdc-escrow-v2` | testnet only | Client-controlled USDC escrow: the client funds and decides, the agent's delivery key submits evidence, time-outs are permissionless. No admin. |
 | `tool-registry`, `usdc-escrow`, `evidence-attestation`, `compression-compliance` | v1, deployed and immutable | The orchestrator-driven contracts the v1 API still reads while their escrows close. |
 
 How v2 works and what the API does with it: [`docs/ESCROW_V2.md`](../docs/ESCROW_V2.md). The deployed testnet
-pair is in [`deployments/testnet.json`](deployments/testnet.json).
+pair is in [`deployments/testnet.json`](deployments/testnet.json); the mainnet registry, deployed alone, in
+[`deployments/mainnet.json`](deployments/mainnet.json).
+
+The testnet registry runs version 0.2.0 (wasm `75ccd092…`), from before `propose_owner` / `accept_owner`. Every
+function it has is unchanged in 0.3.0, so the API reads it with the current spec; `wasm-hashes.json` pins 0.3.0,
+which is what mainnet runs.
 
 ## Test
 
@@ -41,7 +46,7 @@ stellar contract fetch --network testnet --id CD5ZLEYLQPOOXR54HMGADBFY3PZ7PR3OVB
 sha256sum escrow.wasm    # be269a87… as in wasm-hashes.json
 ```
 
-## Deploy (testnet only)
+## Deploy
 
 ```sh
 scripts/build-wasm.sh --check
@@ -51,8 +56,33 @@ node scripts/export-specs.mjs       # only when the interface changed
 
 `deploy.mjs` refuses wasm that does not match the pinned hashes, computes the escrow's address from the deployer
 and a random salt, deploys the registry bound to that address, deploys the escrow with its token, registry and
-refused arbiters (Brújula's own addresses), reads the binding back and writes `deployments/testnet.json`. Mainnet
-waits for an external audit.
+refused arbiters (Brújula's own addresses), reads the binding back and writes `deployments/<network>.json`.
+
+`--only registry` stops after the registry: the escrow's address is reserved in the record (deployer and salt), so
+the escrow can be deployed later from the same account with that salt without a new registry. Until then nothing
+can write reputation, and the registry works as a directory of agents and their terms.
+
+Mainnet takes an explicit RPC and an acknowledgement that the contracts have no external audit:
+
+```sh
+STELLAR_INCLUSION_FEE=1000 node scripts/deploy.mjs --network mainnet --rpc-url https://<Soroban RPC> \
+  --unaudited yes --only registry --source <stellar identity>
+```
+
+That is how the mainnet registry (`CDOULZTUKWDYTY4BMCD5NJQ2HWO6CQ3P7LV4WHF3SM2RUKOEEEMM54SF`) was deployed. Brújula's
+escrow is not on mainnet: escrows there are planned on Trustless Work.
+
+## Registry calls
+
+```sh
+node scripts/registry-calls.mjs --owner <identity> --new-owner <identity> --delivery <G...> --arbiter <G...> \
+  [--network mainnet --rpc-url https://<Soroban RPC>] [--registry <C...>] [--handle <handle>]
+```
+
+Sends the registry's five owner calls, one transaction each (`register`, `update`, `set_active`, `propose_owner`,
+`accept_owner`), signed by the two CLI identities, reads the agent back and writes
+`deployments/<network>-registry-calls.json`. The mainnet run is in
+[`deployments/mainnet-registry-calls.json`](deployments/mainnet-registry-calls.json).
 
 ## End-to-end run on testnet
 

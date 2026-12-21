@@ -355,3 +355,149 @@ fn anyone_can_extend_an_agent_ttl() {
     assert!(t.env.auths().is_empty());
     assert_eq!(t.client().try_extend_ttl(&t.s("nobody")), Err(Ok(Error::UnknownAgent)));
 }
+
+#[test]
+fn an_owner_hands_an_agent_over_in_two_steps() {
+    let t = Setup::new();
+    t.env.mock_all_auths();
+    let owner = Address::generate(&t.env);
+    let buyer = Address::generate(&t.env);
+    let handle = t.s("research-agent");
+    let profile = t.profile();
+    t.client().register(&owner, &handle, &profile);
+
+    t.client().propose_owner(&handle, &buyer);
+    assert_eq!(
+        t.env.auths(),
+        std::vec![(
+            owner.clone(),
+            AuthorizedInvocation {
+                function: AuthorizedFunction::Contract((
+                    t.id.clone(),
+                    Symbol::new(&t.env, "propose_owner"),
+                    (handle.clone(), buyer.clone()).into_val(&t.env),
+                )),
+                sub_invocations: std::vec![],
+            }
+        )]
+    );
+    let offered = OwnerProposed { handle: handle.clone(), owner: owner.clone(), new_owner: buyer.clone() };
+    assert_eq!(t.env.events().all(), vec![&t.env, (t.id.clone(), offered.topics(&t.env), offered.data(&t.env))]);
+    // An offer changes nothing yet.
+    assert_eq!(t.client().agent(&handle).owner, owner);
+    assert_eq!(t.client().proposed_owner(&handle), Some(buyer.clone()));
+
+    t.env.ledger().with_mut(|l| l.timestamp = 5_000);
+    t.client().accept_owner(&handle);
+    assert_eq!(
+        t.env.auths(),
+        std::vec![(
+            buyer.clone(),
+            AuthorizedInvocation {
+                function: AuthorizedFunction::Contract((
+                    t.id.clone(),
+                    Symbol::new(&t.env, "accept_owner"),
+                    (handle.clone(),).into_val(&t.env),
+                )),
+                sub_invocations: std::vec![],
+            }
+        )]
+    );
+    let moved = OwnerTransferred { handle: handle.clone(), previous_owner: owner.clone(), owner: buyer.clone() };
+    assert_eq!(t.env.events().all(), vec![&t.env, (t.id.clone(), moved.topics(&t.env), moved.data(&t.env))]);
+
+    let agent = t.client().agent(&handle);
+    assert_eq!(agent.owner, buyer);
+    assert_eq!(agent.updated_at, 5_000);
+    // Everything else stays until the new owner changes it.
+    assert_eq!(agent.payout, profile.payout);
+    assert_eq!(agent.delivery_key, profile.delivery_key);
+    assert_eq!(agent.arbiters, profile.arbiters);
+    assert_eq!(t.client().terms(&handle).unwrap().owner, buyer);
+    assert_eq!(t.client().proposed_owner(&handle), None);
+    assert_eq!(t.client().try_accept_owner(&handle), Err(Ok(Error::NoOwnerProposed)));
+}
+
+#[test]
+fn only_the_owner_offers_and_only_the_offered_account_accepts() {
+    let t = Setup::new();
+    let owner = Address::generate(&t.env);
+    let buyer = Address::generate(&t.env);
+    let thief = Address::generate(&t.env);
+    let handle = t.s("research-agent");
+    t.env.mock_all_auths();
+    t.client().register(&owner, &handle, &t.profile());
+
+    t.env.mock_auths(&[MockAuth {
+        address: &thief,
+        invoke: &MockAuthInvoke {
+            contract: &t.id,
+            fn_name: "propose_owner",
+            args: (handle.clone(), thief.clone()).into_val(&t.env),
+            sub_invokes: &[],
+        },
+    }]);
+    assert!(t.client().try_propose_owner(&handle, &thief).is_err());
+
+    t.env.mock_all_auths();
+    t.client().propose_owner(&handle, &buyer);
+    t.env.mock_auths(&[MockAuth {
+        address: &thief,
+        invoke: &MockAuthInvoke {
+            contract: &t.id,
+            fn_name: "accept_owner",
+            args: (handle.clone(),).into_val(&t.env),
+            sub_invokes: &[],
+        },
+    }]);
+    assert!(t.client().try_accept_owner(&handle).is_err());
+    assert_eq!(t.client().agent(&handle).owner, owner);
+}
+
+#[test]
+fn offering_the_agent_to_its_owner_withdraws_the_offer() {
+    let t = Setup::new();
+    t.env.mock_all_auths();
+    let owner = Address::generate(&t.env);
+    let handle = t.s("research-agent");
+    t.client().register(&owner, &handle, &t.profile());
+    t.client().propose_owner(&handle, &Address::generate(&t.env));
+
+    t.client().propose_owner(&handle, &owner);
+    assert_eq!(t.client().proposed_owner(&handle), None);
+    assert_eq!(t.client().try_accept_owner(&handle), Err(Ok(Error::NoOwnerProposed)));
+    assert_eq!(t.client().agent(&handle).owner, owner);
+}
+
+#[test]
+fn refuses_a_new_owner_that_is_the_delivery_key_or_an_arbiter() {
+    let t = Setup::new();
+    t.env.mock_all_auths();
+    let owner = Address::generate(&t.env);
+    let handle = t.s("research-agent");
+    let profile = t.profile();
+    t.client().register(&owner, &handle, &profile);
+
+    assert_eq!(t.client().try_propose_owner(&handle, &profile.delivery_key), Err(Ok(Error::DeliveryKeyCanMoveFunds)));
+    let arbiter = profile.arbiters.get_unchecked(0);
+    assert_eq!(t.client().try_propose_owner(&handle, &arbiter), Err(Ok(Error::ArbiterIsAgent)));
+
+    // An offer made before the owner named the new owner as an arbiter cannot be accepted after it.
+    let buyer = Address::generate(&t.env);
+    t.client().propose_owner(&handle, &buyer);
+    let mut changed = profile.clone();
+    changed.arbiters = vec![&t.env, buyer.clone()];
+    t.client().update(&handle, &changed);
+    assert_eq!(t.client().try_accept_owner(&handle), Err(Ok(Error::ArbiterIsAgent)));
+    assert_eq!(t.client().agent(&handle).owner, owner);
+}
+
+#[test]
+fn offers_for_unknown_agents_are_errors() {
+    let t = Setup::new();
+    t.env.mock_all_auths();
+    let nobody = t.s("nobody");
+    assert_eq!(t.client().try_propose_owner(&nobody, &Address::generate(&t.env)), Err(Ok(Error::UnknownAgent)));
+    assert_eq!(t.client().try_accept_owner(&nobody), Err(Ok(Error::UnknownAgent)));
+    assert_eq!(t.client().proposed_owner(&nobody), None);
+}

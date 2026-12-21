@@ -10,6 +10,10 @@
 //! - `delivery_key`: the key the agent's runtime holds. The escrow accepts it only to submit evidence, so it can
 //!   never move money. It must differ from the owner and the payout account.
 //!
+//! An owner can hand an agent to another account in two steps: `propose_owner` (the current owner signs) and
+//! `accept_owner` (the new owner signs). The payout account, delivery key, price and arbiters stay as they were
+//! until the new owner changes them with `update`, and escrows already funded keep the owner they were funded with.
+//!
 //! Reputation is three counters per agent (completed, refunded, disputed). Only the escrow contract named at
 //! construction can write them, when a task ends. They are not a token: nothing can transfer or buy them.
 //!
@@ -111,6 +115,8 @@ enum DataKey {
     Rep(String),
     /// Registration order → handle, for paging.
     Handle(u32),
+    /// The account an agent has been offered to with `propose_owner`, until it accepts.
+    PendingOwner(String),
 }
 
 #[contracterror]
@@ -137,6 +143,8 @@ pub enum Error {
     InvalidMetadata = 9,
     /// `list` was asked for more than `MAX_PAGE` agents.
     PageTooLarge = 10,
+    /// `accept_owner` with no pending offer for this agent.
+    NoOwnerProposed = 11,
 }
 
 #[contractevent]
@@ -158,6 +166,26 @@ pub struct AgentUpdated {
     pub payout: Address,
     pub delivery_key: Address,
     pub max_price: i128,
+}
+
+/// The owner offered the agent to `new_owner`; `new_owner` equal to `owner` withdraws the offer.
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct OwnerProposed {
+    #[topic]
+    pub handle: String,
+    pub owner: Address,
+    pub new_owner: Address,
+}
+
+/// `owner` accepted the agent; `previous_owner` no longer controls it.
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct OwnerTransferred {
+    #[topic]
+    pub handle: String,
+    pub previous_owner: Address,
+    pub owner: Address,
 }
 
 #[contractevent]
@@ -308,6 +336,52 @@ impl ToolRegistryV2 {
         Ok(())
     }
 
+    /// Offer the agent to `new_owner`. Needs the current owner's signature. Nothing changes until `new_owner` accepts
+    /// with `accept_owner`; a new offer replaces the previous one, and offering it to the current owner withdraws it.
+    pub fn propose_owner(env: Env, handle: String, new_owner: Address) -> Result<(), Error> {
+        let key = DataKey::Agent(handle.clone());
+        let agent: Agent = env.storage().persistent().get(&key).ok_or(Error::UnknownAgent)?;
+        agent.owner.require_auth();
+        let pending = DataKey::PendingOwner(handle.clone());
+        if new_owner == agent.owner {
+            env.storage().persistent().remove(&pending);
+        } else {
+            validate_owner(&new_owner, &agent)?;
+            env.storage().persistent().set(&pending, &new_owner);
+            extend(&env, &pending);
+        }
+        extend(&env, &key);
+        extend_instance(&env);
+        OwnerProposed { handle, owner: agent.owner, new_owner }.publish(&env);
+        Ok(())
+    }
+
+    /// Take over an agent offered with `propose_owner`. Needs the signature of the account it was offered to.
+    pub fn accept_owner(env: Env, handle: String) -> Result<(), Error> {
+        let key = DataKey::Agent(handle.clone());
+        let mut agent: Agent = env.storage().persistent().get(&key).ok_or(Error::UnknownAgent)?;
+        let pending = DataKey::PendingOwner(handle.clone());
+        let new_owner: Address = env.storage().persistent().get(&pending).ok_or(Error::NoOwnerProposed)?;
+        new_owner.require_auth();
+        // The profile may have changed since the offer: check the new owner against it again.
+        validate_owner(&new_owner, &agent)?;
+
+        let previous_owner = agent.owner;
+        agent.owner = new_owner.clone();
+        agent.updated_at = env.ledger().timestamp();
+        env.storage().persistent().set(&key, &agent);
+        env.storage().persistent().remove(&pending);
+        extend(&env, &key);
+        extend_instance(&env);
+        OwnerTransferred { handle, previous_owner, owner: new_owner }.publish(&env);
+        Ok(())
+    }
+
+    /// The account an agent has been offered to and has not accepted yet, if any.
+    pub fn proposed_owner(env: Env, handle: String) -> Option<Address> {
+        env.storage().persistent().get(&DataKey::PendingOwner(handle))
+    }
+
     /// An agent's full record.
     pub fn agent(env: Env, handle: String) -> Result<Agent, Error> {
         env.storage().persistent().get(&DataKey::Agent(handle)).ok_or(Error::UnknownAgent)
@@ -380,6 +454,17 @@ fn extend(env: &Env, key: &DataKey) {
 
 fn extend_instance(env: &Env) {
     env.storage().instance().extend_ttl(TTL_THRESHOLD, TTL_EXTEND_TO);
+}
+
+/// An owner must not be the agent's delivery key or one of its arbiters, the same rules `register` applies.
+fn validate_owner(owner: &Address, agent: &Agent) -> Result<(), Error> {
+    if agent.delivery_key == *owner {
+        return Err(Error::DeliveryKeyCanMoveFunds);
+    }
+    if agent.arbiters.contains(owner) {
+        return Err(Error::ArbiterIsAgent);
+    }
+    Ok(())
 }
 
 fn validate_handle(handle: &String) -> Result<(), Error> {

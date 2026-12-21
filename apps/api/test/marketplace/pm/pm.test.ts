@@ -72,6 +72,18 @@ describe('POST /api/pm session check', () => {
     expect(verifySession(undefined)).toEqual({ ok: false, reason: 'no_session' });
     vi.unstubAllEnvs();
   });
+
+  it('verifySession refuses a refresh token: it renews a session, it is none', async () => {
+    h = await createMarketplaceApp();
+    const session = h.app.get<SessionTokens>(SESSION_TOKENS).startSession(wallet);
+    const refused = await h.request('/api/pm', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${session.refreshToken}` },
+      body: JSON.stringify({ op: 'plan' }),
+    });
+    expect(refused.status).toBe(401);
+    expect(await refused.json()).toMatchObject({ reason: 'bad_signature' });
+  });
 });
 
 describe('POST /api/pm body and operation', () => {

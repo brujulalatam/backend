@@ -52,13 +52,15 @@ export function verifySession(token: string | undefined | null): SessionResult {
   if (given.length !== expected.length) return { ok: false, reason: 'bad_signature' };
   if (!timingSafeEqual(given, expected)) return { ok: false, reason: 'bad_signature' };
 
-  let payload: { sub?: unknown; exp?: unknown };
+  let payload: { sub?: unknown; exp?: unknown; typ?: unknown };
   try {
-    payload = JSON.parse(base64urlToBuffer(payloadB64).toString('utf8')) as { sub?: unknown; exp?: unknown };
+    payload = JSON.parse(base64urlToBuffer(payloadB64).toString('utf8')) as { sub?: unknown; exp?: unknown; typ?: unknown };
   } catch {
     return { ok: false, reason: 'malformed' };
   }
   if (payload === null || typeof payload !== 'object') return { ok: false, reason: 'malformed' };
+  // A refresh token (`typ: refresh`) renews a session; it is never a session itself.
+  if (payload.typ !== undefined) return { ok: false, reason: 'malformed' };
 
   const exp = typeof payload.exp === 'number' ? payload.exp : 0;
   // Checked after the signature: a forged expired token reads as forged.

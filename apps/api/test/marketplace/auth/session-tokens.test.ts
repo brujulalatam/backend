@@ -115,3 +115,62 @@ describe('known weak secret guard', () => {
     expect(tokens.verify(token)).toBe(PUBKEY);
   });
 });
+
+describe('sessions and refresh tokens', () => {
+  const payload = (token: string) => JSON.parse(Buffer.from(token.split('.')[1] as string, 'base64url').toString('utf8'));
+  const at = (iso: string) => Math.floor(Date.parse(iso) / 1000);
+
+  it('starts a session: an access token and a refresh token that share its id', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-21T10:00:00Z'));
+    const tokens = SessionTokens.fromEnv(STABLE_ENV);
+    const session = tokens.startSession(PUBKEY);
+    expect(session.expiresIn).toBe(3600);
+    expect(session.refreshExpiresIn).toBe(7 * 24 * 3600);
+    expect(tokens.verify(session.token)).toBe(PUBKEY);
+    const claims = tokens.readRefresh(session.refreshToken);
+    expect(claims).toMatchObject({ publicKey: PUBKEY, authTime: at('2026-12-21T10:00:00Z'), exp: at('2026-12-28T10:00:00Z') });
+    expect(payload(session.token).sid).toBe(claims.sid);
+    expect(tokens.sessionIdOf(session.token)).toBe(claims.sid);
+    expect(tokens.sessionIdOf(session.refreshToken)).toBe(claims.sid);
+  });
+
+  it('never takes one kind of token for the other', () => {
+    const tokens = SessionTokens.fromEnv(STABLE_ENV);
+    const session = tokens.startSession(PUBKEY);
+    expect(() => tokens.verify(session.refreshToken)).toThrow(SessionTokenError);
+    expect(() => tokens.readRefresh(session.token)).toThrow(SessionTokenError);
+  });
+
+  it('continues a session with the same id and sign-in time, never past its maximum age', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-21T10:00:00Z'));
+    const tokens = SessionTokens.fromEnv({ ...STABLE_ENV, SESSION_MAX_AGE_SECONDS: '18000' });
+    const first = tokens.readRefresh(tokens.startSession(PUBKEY).refreshToken);
+    vi.setSystemTime(new Date('2026-12-21T14:30:00Z'));
+    const next = tokens.continueSession(first);
+    expect(next.expiresIn).toBe(1800); // up to 15:00, five hours after the sign-in
+    const claims = tokens.readRefresh(next.refreshToken);
+    expect(claims).toMatchObject({ sid: first.sid, authTime: first.authTime, exp: at('2026-12-21T15:00:00Z') });
+    expect(claims.jti).not.toBe(first.jti);
+    vi.setSystemTime(new Date('2026-12-21T15:00:00Z'));
+    expect(() => tokens.continueSession(first)).toThrow(SessionTokenError);
+    expect(() => tokens.readRefresh(next.refreshToken)).toThrow(SessionTokenError);
+  });
+
+  it('refuses a forged refresh token and reads no session id from it', () => {
+    const tokens = SessionTokens.fromEnv(STABLE_ENV);
+    const other = SessionTokens.fromEnv({ SESSION_TOKEN_SECRET: 'b'.repeat(64) }).startSession(PUBKEY).refreshToken;
+    expect(() => tokens.readRefresh(other)).toThrow(/Signature verification failed/);
+    expect(tokens.sessionIdOf(other)).toBeNull();
+    expect(tokens.sessionIdOf('a.b.c')).toBeNull();
+  });
+
+  it('refuses a maximum age outside 1 second to 30 days', () => {
+    expect(() => SessionTokens.fromEnv({ ...STABLE_ENV, SESSION_MAX_AGE_SECONDS: '0' })).toThrow(/SESSION_MAX_AGE_SECONDS/);
+    expect(() => SessionTokens.fromEnv({ ...STABLE_ENV, SESSION_MAX_AGE_SECONDS: String(31 * 24 * 3600) })).toThrow(
+      /SESSION_MAX_AGE_SECONDS/,
+    );
+    expect(() => SessionTokens.fromEnv({ ...STABLE_ENV, SESSION_MAX_AGE_SECONDS: '1h' })).toThrow(/SESSION_MAX_AGE_SECONDS/);
+  });
+});

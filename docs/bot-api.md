@@ -11,7 +11,7 @@ GitHub ──webhook──▶ POST /v1/github/webhooks ──▶ code_review_del
 bot ◀──── POST /v1/bot/jobs/next (long poll) ─────────────┘
 bot ──── replays the delivery through Lyzard's handlers ──▶ POST /v1/bot/jobs (pr.review, pr.merge, ...)
 bot ──── reports, routing memory, spend, statuses ───────▶ /v1/bot/*
-dashboard ──▶ /v1/code-review/* ──▶ jobs (pr.review-request, repo.project) + reports from Postgres
+dashboard ──▶ /v1/code-review/* ──▶ jobs (pr.review-request, repo.project, repo.fix) + reports from Postgres
 ```
 
 Secrets stay where they are used. The backend has `GITHUB_WEBHOOK_SECRET`, the App's OAuth client, `BOT_API_KEY`
@@ -99,7 +99,8 @@ A job has this shape:
 - The bot sends `retry: true` only when the error is transient (network, 5xx, 429, rate limits) and the attempt
   spent nothing on Claude. A review that already paid for a model call is not run again on its own.
 - A dead `repo.project` job marks its report `failed`. After a lost worker the error reads "Lyzard restarted while
-  this review was running. Start it again."
+  this review was running. Start it again." A dead `repo.fix` job fails its fix the same way: "Lyzard restarted
+  while this fix was running. Ask for it again.", or "The fix could not run. Ask for it again."
 - `queued` → `running` → `done` | `queued` (retry) | `dead` | `superseded`. Finished jobs are deleted after
   7 days and dead ones after 30.
 
@@ -116,6 +117,7 @@ A job has this shape:
 | `pr.ci` | bot | PR / `ci`, debounced 30 s | `{ installationId, pr }` |
 | `repo.branch-cleanup` | bot | `owner/repo#branches` / `delete:<branch>` | `{ installationId, repo: { owner, repo }, defaultBranch, branch: { headRef, headSha, baseRef } }` |
 | `repo.project` | backend (dashboard) | `project:owner/repo`, `maxAttempts: 1` | `{ installationId, reportId }` |
+| `repo.fix` | backend (dashboard) | `fix:owner/repo`, `maxAttempts: 1` | `{ installationId, fixId }` |
 | `sweep.branches` | backend scheduler, every 6 h | `sweep:branches` / `sweep` | `{}` (each repository is still swept at most once a day, see throttles) |
 | `sweep.labels` | bot, at startup | `sweep:labels` / `sweep` | `{}` |
 
@@ -196,6 +198,29 @@ has the same shape as in Lyzard's `src/project/store.ts`.
   - 409 `repository-mismatch`, 400 `id-mismatch`, 404 `not-found`.
 
 The backend keeps the newest 30 reports per repository. One project review runs per repository at a time.
+
+## Report fixes
+
+From a finished report the dashboard asks Lyzard to fix one finding, or every finding no fix covers yet. Each
+request is a `ReportFix` (table `code_review_fixes`, deleted with its report). Reports never change once finished,
+because their digest is on Stellar, so what happened to each finding is kept on the fix.
+
+- The bot runs `repo.fix`. It changes the code on a new branch, opens one pull request against the report's branch
+  with the `merge.hold_label` label (a person merges fixes), and Lyzard reviews that pull request like any other.
+  Fixes of one repository run one at a time.
+- `GET /v1/bot/fixes/:id` → 200 `{ "fix": ReportFix, "report": ProjectReport }` | 404 `not-found`.
+- `PUT /v1/bot/fixes/:id` with `{ "fix": ReportFix }` → 200 `{ "status": "saved" }`.
+  - `id`, `reportId`, `owner`, `repo`, `scope`, `findingIds`, `requestedBy`, `language` and `createdAt` keep their
+    stored values.
+  - 409 `fix-finished`: the fix is already `done` or `failed`. Finished fixes never change.
+  - 409 `repository-mismatch`, 400 `id-mismatch`, 404 `not-found`.
+- `ReportFix`: `{ id, reportId, owner, repo, scope: "finding" | "all", findingIds, status: "queued" | "running" |
+  "done" | "failed", requestedBy, language, createdAt, finishedAt, error, progress: { part, parts } | null,
+  pull: { number, url, branch } | null, outcomes: [{ findingId, status: "fixed" | "human" | "not-a-problem" |
+  "failed", note }], usage }`. A `done` fix with `pull: null` changed nothing: every outcome says why.
+- A finding counts as covered while a queued or running fix includes it, and once a done fix opened a pull request
+  with that finding `fixed`. "Fix all" takes only uncovered findings; asking again for one finding a running fix
+  covers returns that fix.
 
 ## Routing memory
 
@@ -347,6 +372,9 @@ The routes are listed in `docs/ARCHITECTURE.md`. These are the details the dashb
     instead.
   - Errors are 400 `unknown-branch`, 403 `no-write` and 404 `not-found`.
 - **`GET /repos/:owner/:repo/reports/:id`** → `{ report: ProjectReport, anchor: "verified" | "mismatch" |
-  "unrecorded" | null }`. `null` means the report is unfinished or the ledger could not be read. Checks are cached
+  "unrecorded" | null, fixes: ReportFix[] }` (fixes newest first). `null` means the report is unfinished or the ledger could not be read. Checks are cached
   for 5 min.
+- **`POST /repos/:owner/:repo/reports/:id/fixes`** with `{ findingId?: string }` → 202 `{ fix: ReportFix }`.
+  - Without `findingId`, every finding of the report that no fix covers yet (see Report fixes).
+  - Errors are 403 `no-write`, 404 `not-found` and `unknown-finding`, 409 `report-not-done` and `nothing-to-fix`.
 - **GitHub failures** other than 401 and 404 answer 502 `github-unavailable`.

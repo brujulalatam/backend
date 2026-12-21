@@ -5,16 +5,20 @@ import { StateStore } from '@/bot/state.store';
 import { ApiError, unauthorized } from '@/errors';
 import { GitHubStatusError, type WebGitHub, findRepo } from '@/github/web-github';
 import { QueueService } from '@/queue/queue.service';
+import { type FixRequest, FixesStore } from '@/reports/fixes.store';
 import { DEFAULT_PROJECT_MAX_CONTEXT_CHARS } from '@/reports/report';
 import { ReportsStore } from '@/reports/reports.store';
 import { CODE_REVIEW_CONFIG, WEB_GITHUB } from '@/tokens';
-import type { Language, ProjectReport, RepositoryView, WebRepo } from '@/types';
+import type { Language, ProjectReport, ReportFix, RepositoryView, WebRepo } from '@/types';
 
 /** Job types and keys the bot expects (src/jobs/catalog.ts in the bot repository). */
 export const REVIEW_REQUEST_JOB = 'pr.review-request';
 export const PROJECT_JOB_TYPE = 'repo.project';
 export const prSerialKey = (owner: string, repo: string, number: number): string => `${owner}/${repo}#${number}`.toLowerCase();
 export const projectSerialKey = (owner: string, repo: string): string => `project:${owner}/${repo}`.toLowerCase();
+export const FIX_JOB_TYPE = 'repo.fix';
+/** Fixes of one repository run one at a time: each starts from the branch head the previous one left. */
+export const fixSerialKey = (owner: string, repo: string): string => `fix:${owner}/${repo}`.toLowerCase();
 
 /**
  * What the dashboard's repository routes do. Every repository is looked up among the ones the user's own
@@ -32,6 +36,7 @@ export class RepositoriesService {
     private readonly reports: ReportsStore,
     private readonly state: StateStore,
     private readonly queue: QueueService,
+    private readonly fixes: FixesStore,
   ) {}
 
   async appSlug(): Promise<string> {
@@ -108,6 +113,38 @@ export class RepositoriesService {
       this.logger.log(`project review requested: ${repo.owner}/${repo.name}@${branch} by ${session.user.login} (report ${report.id})`);
     }
     return report;
+  }
+
+  /**
+   * Asks Lyzard to fix one finding of a finished report, or all of them (those no fix covers yet). It
+   * opens a pull request with the changes against the report's branch. Needs write access. A finding a
+   * queued or running fix already covers returns that fix.
+   */
+  async startFix(session: SessionContext, owner: string, name: string, reportId: string, request: FixRequest): Promise<ReportFix> {
+    const repo = await this.writableRepository(session, owner, name);
+    const stored = await this.reports.getForRepo(repo.owner, repo.name, reportId);
+    if (!stored) throw new ApiError(404, 'not-found');
+    const report = stored.report;
+    if (report.status !== 'done' || !report.result) throw new ApiError(409, 'report-not-done');
+    if (request.scope === 'finding' && !report.result.findings.some((finding) => finding.id === request.findingId)) {
+      throw new ApiError(404, 'unknown-finding');
+    }
+    const { fix, created } = await this.fixes.create(
+      { report, request, requestedBy: session.user.login, installationId: repo.installationId },
+      async (fresh, client) => {
+        // Not retried: a fix spends real money, and a half-done one is better asked for again.
+        await this.queue.enqueue(
+          { type: FIX_JOB_TYPE, serialKey: fixSerialKey(repo.owner, repo.name), maxAttempts: 1, payload: { installationId: repo.installationId, fixId: fresh.id } },
+          client,
+        );
+      },
+    );
+    if (!fix) throw new ApiError(409, 'nothing-to-fix');
+    if (created) {
+      this.queue.events.emit('job');
+      this.logger.log(`fix requested: ${repo.owner}/${repo.name} report ${report.id}, ${fix.findingIds.length} finding(s), by ${session.user.login} (fix ${fix.id})`);
+    }
+    return fix;
   }
 
   private async writableRepository(session: SessionContext, owner: string, name: string): Promise<WebRepo> {

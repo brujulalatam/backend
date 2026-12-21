@@ -9,9 +9,9 @@ export { REPORT_ID as FIX_ID } from '@/reports/report';
 
 /**
  * What a person picks on a finding's outcome: one of the options Lyzard offered (1 to 3), or the
- * change it prepared, to be committed as it is.
+ * change it prepared, to be committed as it is. `fromFix` is the fix whose outcome the page showed.
  */
-export type FixPick = { option: number } | { apply: true };
+export type FixPick = { option: number; fromFix: string } | { apply: true; fromFix: string };
 
 /** One finding (maybe with a pick), or every finding of the report that is not fixed or being fixed yet. */
 export type FixRequest = { scope: 'finding'; findingId: string; pick?: FixPick } | { scope: 'all' };
@@ -57,15 +57,15 @@ export function coveredFindings(fixes: ReportFix[]): Set<string> {
 
 /**
  * The pick, read from the newest finished fix that has an outcome for the finding (`fixes` newest
- * first): the option it offered, or the change it prepared. Null when that outcome has neither, so a
- * page that showed an older outcome cannot start a fix from it.
+ * first): the option it offered, or the change it prepared. Null when that outcome has neither, or
+ * is not from `pick.fromFix`: a person acts only on the outcome they read, never on a newer one.
  */
 export function choiceFor(fixes: ReportFix[], findingId: string, pick: FixPick): FixChoice | null {
   for (const fix of fixes) {
     if (isActive(fix)) continue;
     const outcome = fix.outcomes.find((item) => item.findingId === findingId);
     if (!outcome) continue;
-    if (outcome.status !== 'human') return null;
+    if (fix.id !== pick.fromFix || outcome.status !== 'human') return null;
     if ('option' in pick) {
       const option = outcome.options?.[pick.option - 1];
       return option ? { kind: 'option', number: pick.option, title: option.title, detail: option.detail } : null;

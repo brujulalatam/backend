@@ -200,21 +200,21 @@ describe.skipIf(!TEST_DATABASE_URL)('stores (Postgres)', () => {
     it('starts a fix from a pick on the newest outcome, and keeps the choice it was made from', async () => {
       const fixes = new FixesStore(db.pool);
       const report = await finishedReport();
-      const one = (pick?: { option: number } | { apply: true }) => ({ report, request: { scope: 'finding' as const, findingId: 'f1', ...(pick ? { pick } : {}) }, requestedBy: 'ana', installationId: 42 });
+      const one = (pick?: { option: number; fromFix: string } | { apply: true; fromFix: string }) => ({ report, request: { scope: 'finding' as const, findingId: 'f1', ...(pick ? { pick } : {}) }, requestedBy: 'ana', installationId: 42 });
       const first = (await fixes.create(one(), async () => undefined)).fix!;
       const options = [{ title: 'Pin by digest', detail: 'Exact.' }];
       const change = { diff: '--- a/Dockerfile\n+++ b/Dockerfile\n', edits: [{ path: 'Dockerfile', find: 'FROM node:22', replace: 'FROM node:22@sha256:abc' }] };
       expect(await fixes.save({ ...first, status: 'done', outcomes: [{ findingId: 'f1', status: 'human', note: 'n', options, change }] })).toBe('saved');
 
-      expect(await fixes.create(one({ option: 2 }), async () => undefined)).toEqual({ fix: null, created: false, unavailable: true });
-      const picked = (await fixes.create(one({ option: 1 }), async () => undefined)).fix!;
+      expect(await fixes.create(one({ option: 2, fromFix: first.id }), async () => undefined)).toEqual({ fix: null, created: false, unavailable: true });
+      const picked = (await fixes.create(one({ option: 1, fromFix: first.id }), async () => undefined)).fix!;
       expect(picked.choice).toEqual({ kind: 'option', number: 1, title: 'Pin by digest', detail: 'Exact.' });
       // The worker saves the fix back without (or with another) choice: the stored one stays.
       expect(await fixes.save({ ...picked, status: 'running', choice: null })).toBe('saved');
       expect((await fixes.get(picked.id))!.fix.choice).toEqual(picked.choice);
       expect(await fixes.save({ ...picked, status: 'done', outcomes: [{ findingId: 'f1', status: 'failed', note: 'x' }] })).toBe('saved');
       // That newer outcome has no change: the one the page showed is gone.
-      expect((await fixes.create(one({ apply: true }), async () => undefined)).fix).toBeNull();
+      expect((await fixes.create(one({ apply: true, fromFix: first.id }), async () => undefined)).fix).toBeNull();
     });
 
     it('fails a fix whose job dies, so it can be asked for again', async () => {

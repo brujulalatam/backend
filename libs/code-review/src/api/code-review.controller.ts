@@ -18,16 +18,24 @@ const PULL = /^\d{1,9}$/;
 
 const ProjectSchema = z.object({ branch: z.string().min(1).max(255), language: z.enum(['en', 'es']).optional() });
 /** Without `findingId`, every finding of the report that no fix covers yet. */
-/** `option` (1 to 3) or `apply` pick from the finding's outcome, so they need its `findingId`. */
+/**
+ * `option` (1 to 3) or `apply` picks from the finding's outcome, so they need its `findingId` and the
+ * fix that outcome came from (`fromFix`, the one the page showed).
+ */
 const FixSchema = z
   .object({
     findingId: z.string().min(1).max(100).optional(),
     option: z.number().int().min(1).max(3).optional(),
     apply: z.literal(true).optional(),
+    fromFix: z.string().regex(REPORT_ID).optional(),
   })
-  .refine((body) => (body.option === undefined && body.apply === undefined) || (body.findingId !== undefined && (body.option === undefined || body.apply === undefined)), {
-    message: 'option and apply need a findingId, and only one of them',
-  });
+  .refine(
+    (body) =>
+      body.option === undefined && body.apply === undefined
+        ? body.fromFix === undefined
+        : body.findingId !== undefined && body.fromFix !== undefined && (body.option === undefined || body.apply === undefined),
+    { message: 'option and apply need a findingId and fromFix, and only one of them' },
+  );
 
 function repoParams(owner: string, repo: string): void {
   if (!OWNER.test(owner) || !NAME.test(repo)) throw notFound();
@@ -127,8 +135,8 @@ export class CodeReviewController {
   ): Promise<{ fix: ReportFix }> {
     repoParams(owner, repo);
     if (!REPORT_ID.test(id)) throw notFound();
-    const { findingId, option, apply } = parse(FixSchema, body ?? {});
-    const pick = option !== undefined ? { option } : apply ? ({ apply: true } as const) : undefined;
+    const { findingId, option, apply, fromFix } = parse(FixSchema, body ?? {});
+    const pick = fromFix === undefined ? undefined : option !== undefined ? { option, fromFix } : apply ? ({ apply: true, fromFix } as const) : undefined;
     const fix = await this.repositories.startFix(session(request), owner, repo, id, findingId ? { scope: 'finding', findingId, ...(pick ? { pick } : {}) } : { scope: 'all' });
     return { fix };
   }

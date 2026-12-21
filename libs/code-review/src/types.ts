@@ -159,7 +159,8 @@ export interface FixEdit {
 
 /**
  * A change Lyzard wrote to files CI or the build run on their own: it is not committed until a
- * person has seen `diff` and applies it, and then exactly `edits` are committed.
+ * person has seen `diff` and applies it. The bot then builds the diff again from `edits` on the
+ * branch and commits them only when it equals `diff`, so what is committed is what was read.
  */
 export interface PreparedChange {
   /** A unified diff of `edits` against the branch Lyzard read, for a person to read before applying. */

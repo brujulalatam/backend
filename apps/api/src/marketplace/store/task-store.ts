@@ -1,3 +1,4 @@
+import { RENEWAL_CLAIM_PREFIX, RENEWAL_CLAIM_TTL_SECONDS } from '@/marketplace/auth/session-tokens';
 import { Inject, Injectable } from '@nestjs/common';
 import { PG_POOL } from '@brujula/database';
 import type { Pool, PoolClient, QueryResultRow } from 'pg';
@@ -326,12 +327,18 @@ export class TaskStore {
     await this.execute('INSERT OR IGNORE INTO nonces (nonce, seen_at) VALUES (?, ?)', [nonce, nowSeconds()]);
   }
 
-  /** Delete nonces older than `ttl` seconds. Returns how many were deleted. */
+  /**
+   * Delete nonces older than `ttl` seconds. Returns how many were deleted. Permanent claims stay, and the
+   * marks of renewed session tokens stay `RENEWAL_CLAIM_TTL_SECONDS`, longer than any token lives.
+   */
   async cleanupNonces(ttl = 300): Promise<number> {
     const keep = PERMANENT_CLAIM_PREFIXES.map(() => ' AND nonce NOT LIKE ?').join('');
-    return this.execute(`DELETE FROM nonces WHERE seen_at < ?${keep}`, [
-      nowSeconds() - ttl,
+    const now = nowSeconds();
+    return this.execute(`DELETE FROM nonces WHERE seen_at < ?${keep} AND NOT (nonce LIKE ? AND seen_at >= ?)`, [
+      now - ttl,
       ...PERMANENT_CLAIM_PREFIXES.map((prefix) => `${prefix}%`),
+      `${RENEWAL_CLAIM_PREFIX}%`,
+      now - RENEWAL_CLAIM_TTL_SECONDS,
     ]);
   }
 

@@ -14,7 +14,13 @@ import type { Request } from 'express';
 import { errorWithType, nowSeconds, pyHead, pyStrip } from '@/marketplace/common/py';
 import { MARKETPLACE_SETTINGS, type MarketplaceSettings } from '@/marketplace/config/settings';
 import { CHALLENGE_TTL_SECONDS } from '@/marketplace/auth/challenges';
-import { SESSION_TOKENS, SessionTokenError, type SessionTokens } from '@/marketplace/auth/session-tokens';
+import {
+  RENEWAL_CLAIM_PREFIX,
+  type Renewal,
+  SESSION_TOKENS,
+  SessionTokenError,
+  type SessionTokens,
+} from '@/marketplace/auth/session-tokens';
 import { WalletAuthService } from '@/marketplace/auth/wallet-auth.service';
 import { DetailExceptionFilter } from '@/marketplace/http/detail-exception.filter';
 import { HttpError } from '@/marketplace/http/errors';
@@ -173,22 +179,41 @@ export class AccountController {
   }
 
   /**
-   * Renew a session without a new signature: `Authorization: Bearer <token>` with a token that has
-   * not expired, while the sign-in is younger than `SESSION_MAX_AGE_SECONDS` (7 days by default). The
-   * new token keeps the sign-in time, so renewing never stretches a session past that limit.
+   * Renew a session without a new signature: `Authorization: Bearer <token>` (expired or not) while the
+   * sign-in is younger than `SESSION_MAX_AGE_SECONDS` (7 days by default). The new token keeps the
+   * sign-in time, so renewing never stretches a session past that limit, and each token renews once.
    */
   @Post('auth/refresh')
   @HttpCode(200)
-  refresh(@Req() req: Request): Record<string, unknown> {
+  async refresh(@Req() req: Request): Promise<Record<string, unknown>> {
     const header = req.header('authorization') ?? '';
     if (!header.startsWith('Bearer ')) throw new HttpError(401, 'Authentication required. Use Authorization: Bearer <token>.');
+    let renewal: Renewal;
     try {
-      const { token, expiresIn } = this.tokens.refresh(header.slice(7).trim());
-      return { token, expires_in: expiresIn, token_type: 'Bearer' };
+      renewal = this.tokens.renewal(header.slice(7).trim());
     } catch (error) {
       if (error instanceof SessionTokenError && error.expired) throw new HttpError(401, 'Session token expired. Sign in again.');
       throw new HttpError(401, 'Invalid session token.');
     }
+    // Each token is renewed once: a copy used again (or one signed out) is refused, so a stolen token
+    // cannot keep a second session going next to its owner's.
+    if (!(await this.store.claimNonce(`${RENEWAL_CLAIM_PREFIX}${renewal.jti}`))) {
+      throw new HttpError(401, 'This session token was already renewed or signed out. Sign in again.');
+    }
+    const { token, expiresIn } = this.tokens.issue(renewal.publicKey, renewal.ttlSeconds, renewal.authTime);
+    return { token, expires_in: expiresIn, token_type: 'Bearer' };
+  }
+
+  /**
+   * Sign out: the token can no longer be renewed (it still works until it expires, at most
+   * `SESSION_TOKEN_TTL_SECONDS`). Answers 204 for any token, so it says nothing about which are valid.
+   */
+  @Post('auth/logout')
+  @HttpCode(204)
+  async logout(@Req() req: Request): Promise<void> {
+    const header = req.header('authorization') ?? '';
+    const jti = header.startsWith('Bearer ') ? this.tokens.tokenId(header.slice(7).trim()) : null;
+    if (jti) await this.store.claimNonce(`${RENEWAL_CLAIM_PREFIX}${jti}`);
   }
 
   @Get('profile')

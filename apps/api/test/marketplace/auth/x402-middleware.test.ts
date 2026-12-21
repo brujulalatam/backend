@@ -2,6 +2,7 @@ import { Keypair } from '@stellar/stellar-sdk';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { TaskStore } from '@/marketplace/store/task-store';
 import { b64json, createPaidApp, type PaidApp } from '@test/marketplace/auth/helpers';
+import { RENEWAL_CLAIM_PREFIX } from '@/marketplace/auth/session-tokens';
 
 /**
  * Port of agent/tests/test_x402_middleware.py: a tiny app with `GET /free`
@@ -164,5 +165,14 @@ describe('payment bound to the authenticated wallet (security fix, no Python ori
     // Everything is older than the TTL: only the challenge nonce goes.
     expect(await store.cleanupNonces(-1)).toBe(1);
     expect((await p.request('/paid', paid(p, b64json({ txHash: 'old-tx' })))).status).toBe(403);
+  });
+
+  it('keeps the marks of renewed session tokens past the 5-minute cleanup', async () => {
+    p = await createPaidApp();
+    const store = p.app.get(TaskStore);
+    await store.claimNonce(`${RENEWAL_CLAIM_PREFIX}${'a'.repeat(32)}`);
+    await store.claimNonce('auth-challenge-y');
+    expect(await store.cleanupNonces(-1)).toBe(1);
+    expect(await store.claimNonce(`${RENEWAL_CLAIM_PREFIX}${'a'.repeat(32)}`)).toBe(false);
   });
 });

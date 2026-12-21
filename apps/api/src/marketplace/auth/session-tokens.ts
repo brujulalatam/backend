@@ -64,6 +64,23 @@ function fromB64url(segment: string): Buffer {
 
 /** How long a session can be renewed without signing in again, by default: 7 days. */
 export const DEFAULT_SESSION_MAX_AGE_SECONDS = 7 * 24 * 3600;
+/** The longest `SESSION_MAX_AGE_SECONDS` accepted: 30 days. */
+export const MAX_SESSION_MAX_AGE_SECONDS = 30 * 24 * 3600;
+/**
+ * Prefix of the single-use claims that mark a token as renewed or signed out (`TaskStore.claimNonce`).
+ * They are kept `RENEWAL_CLAIM_TTL_SECONDS`, longer than any token can still be renewed (its session's
+ * maximum age, at most 30 days), so a renewed token is never renewed again.
+ */
+export const RENEWAL_CLAIM_PREFIX = 'session-renewed:';
+export const RENEWAL_CLAIM_TTL_SECONDS = MAX_SESSION_MAX_AGE_SECONDS + 24 * 3600;
+
+/** What renewing a token takes: whose it is, its id (renewed once only), the sign-in time and the new lifetime. */
+export interface Renewal {
+  publicKey: string;
+  jti: string;
+  authTime: number;
+  ttlSeconds: number;
+}
 
 function integerEnv(env: Env, name: string, fallback: string): number {
   const raw = (env[name] ?? fallback).trim();
@@ -83,6 +100,9 @@ export class SessionTokens {
   ) {
     this.defaultTtlSeconds = ttlSeconds ?? 3600;
     this.maxAgeSeconds = maxAgeSeconds ?? DEFAULT_SESSION_MAX_AGE_SECONDS;
+    if (!Number.isSafeInteger(this.maxAgeSeconds) || this.maxAgeSeconds <= 0 || this.maxAgeSeconds > MAX_SESSION_MAX_AGE_SECONDS) {
+      throw new Error(`SESSION_MAX_AGE_SECONDS must be between 1 and ${MAX_SESSION_MAX_AGE_SECONDS}`);
+    }
   }
 
   static fromEnv(env: Env = process.env): SessionTokens {
@@ -100,18 +120,21 @@ export class SessionTokens {
 
   /**
    * Issue a JWT bound to `publicKey`. Returns the token and its lifetime in seconds. `authTime` is when
-   * the wallet signed in (`auth_time`, kept across renewals); a new sign-in leaves it out.
+   * the wallet signed in (`auth_time`, kept across renewals); a new sign-in leaves it out. `renew_until`
+   * says until when the session can be renewed, so the dashboard keeps its cookie that long.
    */
   issue(publicKey: string, ttlSeconds?: number, authTime?: number): { token: string; expiresIn: number } {
     const ttl = ttlSeconds ?? this.defaultTtlSeconds;
     const now = Math.floor(Date.now() / 1000);
+    const signedIn = authTime ?? now;
     const header = b64url(JSON.stringify({ alg: 'HS256', typ: 'JWT' }));
     const payload = b64url(
       JSON.stringify({
         sub: publicKey,
         iat: now,
         exp: now + ttl,
-        auth_time: authTime ?? now,
+        auth_time: signedIn,
+        renew_until: signedIn + this.maxAgeSeconds,
         jti: randomUUID().replace(/-/g, ''),
       }),
     );
@@ -131,23 +154,37 @@ export class SessionTokens {
   }
 
   /**
-   * A new token for the same wallet without signing again, while the session is younger than
-   * `maxAgeSeconds` since its sign-in: the dashboard renews it while the person works, so it does not
-   * end every hour. The new token never outlives that limit. Throws `SessionTokenError` (expired) past it.
+   * What renewing a token takes, while its session is younger than `maxAgeSeconds` since the sign-in:
+   * the dashboard renews it while the person works, and after a break (an expired token still renews
+   * then), so the session does not end every hour. The new lifetime never reaches past that limit. The
+   * caller claims `jti` first, so each token is renewed once: an older or copied token is refused, and a
+   * stolen one cannot fork a second session. Then it calls `issue(publicKey, ttlSeconds, authTime)`.
+   * Throws `SessionTokenError` (expired past the limit).
    */
-  refresh(token: string): { token: string; expiresIn: number; publicKey: string } {
-    const publicKey = this.verify(token);
-    const payload = this.decode(token);
+  renewal(token: string): Renewal {
+    const payload = this.decode(token, true);
+    const publicKey = payload.sub;
+    if (typeof publicKey !== 'string' || !publicKey) throw new SessionTokenError('Token missing sub claim');
+    const jti = tokenIdOf(payload);
+    if (!jti) throw new SessionTokenError('Token missing jti claim');
     const now = Math.floor(Date.now() / 1000);
-    const authTime = typeof payload.auth_time === 'number' ? payload.auth_time : typeof payload.iat === 'number' ? payload.iat : now;
+    const authTime = typeof payload.auth_time === 'number' ? payload.auth_time : typeof payload.iat === 'number' ? payload.iat : 0;
     const left = authTime + this.maxAgeSeconds - now;
     if (left <= 0) throw new SessionTokenError('The session is too old to renew. Sign in again.', true);
-    const issued = this.issue(publicKey, Math.min(this.defaultTtlSeconds, left), authTime);
-    return { ...issued, publicKey };
+    return { publicKey, jti, authTime, ttlSeconds: Math.min(this.defaultTtlSeconds, left) };
   }
 
-  /** The checked payload: signature, algorithm and time claims. */
-  private decode(token: string): Record<string, unknown> {
+  /** The `jti` of a token signed with this secret, expired or not (sign-out marks it); null otherwise. */
+  tokenId(token: string): string | null {
+    try {
+      return tokenIdOf(this.decode(token, true));
+    } catch {
+      return null;
+    }
+  }
+
+  /** The checked payload: signature, algorithm and time claims (all but the expiry with `allowExpired`). */
+  private decode(token: string, allowExpired = false): Record<string, unknown> {
     const parts = token.split('.');
     if (parts.length !== 3) throw new SessionTokenError('Not enough segments');
     const [headerB64, payloadB64, signatureB64] = parts as [string, string, string];
@@ -188,10 +225,14 @@ export class SessionTokens {
     }
     if ('exp' in payload) {
       if (typeof payload.exp !== 'number') throw new SessionTokenError('Expiration Time claim (exp) must be an integer.');
-      if (payload.exp <= now) throw new SessionTokenError('Signature has expired', true);
+      if (payload.exp <= now && !allowExpired) throw new SessionTokenError('Signature has expired', true);
     }
     return payload;
   }
+}
+
+function tokenIdOf(payload: Record<string, unknown>): string | null {
+  return typeof payload.jti === 'string' && /^[0-9a-f]{32}$/.test(payload.jti) ? payload.jti : null;
 }
 
 export const SESSION_TOKENS = Symbol('SESSION_TOKENS');

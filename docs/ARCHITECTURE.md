@@ -68,9 +68,11 @@ CORS on the API allows `ALLOWED_ORIGINS` (production: `https://app.agentbrujula.
 
 The v2 escrow adds routes under `/api/v2` and SEP-53 sign-in (`GET /api/auth/sep53-challenge`, then
 `POST /api/auth/session` with `{publicKey, message, signature}`). A session JWT lasts `SESSION_TOKEN_TTL_SECONDS`
-(1 hour); `POST /api/auth/refresh` with the Bearer token renews it without a new signature while the sign-in
-(`auth_time`, kept across renewals) is younger than `SESSION_MAX_AGE_SECONDS` (7 days), which the dashboard does
-while the person uses it. The API builds unsigned transactions for the
+(1 hour); `POST /api/auth/refresh` with the Bearer token (expired or not) renews it without a new signature while
+the sign-in (`auth_time`, kept across renewals) is younger than `SESSION_MAX_AGE_SECONDS` (7 days, at most 30),
+which the dashboard does while the person uses it. Each token renews once (its `jti` is claimed in `nonces`), so a
+copy used again is refused; `POST /api/auth/logout` marks a token so it no longer renews. The API builds unsigned
+transactions for the
 user's wallet and relays signed ones; it never signs for a client, an owner or an arbiter. The dashboard's public
 verifier and escrow pages read state from Stellar RPC directly. Routes, flows and migration flags:
 [`ESCROW_V2.md`](ESCROW_V2.md).

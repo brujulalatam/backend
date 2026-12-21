@@ -116,39 +116,41 @@ describe('known weak secret guard', () => {
   });
 });
 
-describe('refresh', () => {
+describe('renewal', () => {
   const payload = (token: string) => JSON.parse(Buffer.from(token.split('.')[1] as string, 'base64url').toString('utf8'));
+  const at = (iso: string) => Math.floor(Date.parse(iso) / 1000);
 
-  it('renews a live session for the same wallet and keeps the sign-in time', () => {
+  it('renews for the same wallet, keeps the sign-in time and says until when', () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-12-21T10:00:00Z'));
     const tokens = SessionTokens.fromEnv(STABLE_ENV);
     const first = tokens.issue(PUBKEY).token;
-    const signedIn = payload(first).auth_time;
+    expect(payload(first).auth_time).toBe(at('2026-12-21T10:00:00Z'));
+    expect(payload(first).renew_until).toBe(at('2026-12-28T10:00:00Z'));
+
     vi.setSystemTime(new Date('2026-12-21T10:50:00Z'));
-    const renewed = tokens.refresh(first);
-    expect(renewed.publicKey).toBe(PUBKEY);
-    expect(renewed.expiresIn).toBe(3600);
-    expect(tokens.verify(renewed.token)).toBe(PUBKEY);
-    expect(payload(renewed.token).auth_time).toBe(signedIn);
-    expect(payload(renewed.token).exp).toBe(Math.floor(Date.parse('2026-12-21T11:50:00Z') / 1000));
+    const renewal = tokens.renewal(first);
+    expect(renewal).toEqual({ publicKey: PUBKEY, jti: payload(first).jti, authTime: at('2026-12-21T10:00:00Z'), ttlSeconds: 3600 });
+    const next = tokens.issue(renewal.publicKey, renewal.ttlSeconds, renewal.authTime).token;
+    expect(tokens.verify(next)).toBe(PUBKEY);
+    expect(payload(next).auth_time).toBe(renewal.authTime);
+    expect(payload(next).renew_until).toBe(at('2026-12-28T10:00:00Z'));
   });
 
-  it('never outlives the maximum age, and refuses once it is reached', () => {
+  it('renews an expired token after a break, never past the maximum age', () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-12-21T10:00:00Z'));
-    const tokens = SessionTokens.fromEnv({ ...STABLE_ENV, SESSION_MAX_AGE_SECONDS: '5400' });
+    const tokens = SessionTokens.fromEnv({ ...STABLE_ENV, SESSION_MAX_AGE_SECONDS: '18000' });
     const first = tokens.issue(PUBKEY).token;
-    vi.setSystemTime(new Date('2026-12-21T10:59:00Z'));
-    const second = tokens.refresh(first);
-    expect(second.expiresIn).toBe(1860); // 10:59 → 11:30, the 90 minutes after sign-in
-    vi.setSystemTime(new Date('2026-12-21T11:29:59Z'));
-    const third = tokens.refresh(second.token);
-    expect(third.expiresIn).toBe(1);
-    vi.setSystemTime(new Date('2026-12-21T11:29:59.500Z'));
+    vi.setSystemTime(new Date('2026-12-21T14:00:00Z'));
+    expect(() => tokens.verify(first)).toThrow(SessionTokenError);
+    expect(tokens.renewal(first).ttlSeconds).toBe(3600);
+    vi.setSystemTime(new Date('2026-12-21T14:30:00Z'));
+    expect(tokens.renewal(first).ttlSeconds).toBe(1800); // up to 15:00, five hours after the sign-in
+    vi.setSystemTime(new Date('2026-12-21T15:00:00Z'));
     const error = (() => {
       try {
-        tokens.refresh(tokens.issue(PUBKEY, 60, Math.floor(Date.parse('2026-12-21T10:00:00Z') / 1000) - 1).token);
+        tokens.renewal(first);
       } catch (caught) {
         return caught;
       }
@@ -157,15 +159,21 @@ describe('refresh', () => {
     expect((error as SessionTokenError).expired).toBe(true);
   });
 
-  it('refuses an expired or forged token', () => {
-    vi.useFakeTimers();
-    vi.setSystemTime(new Date('2026-12-21T10:00:00Z'));
+  it('refuses a forged token, and reads the id of a real one only', () => {
     const tokens = SessionTokens.fromEnv(STABLE_ENV);
-    const short = tokens.issue(PUBKEY, 60).token;
-    vi.setSystemTime(new Date('2026-12-21T10:02:00Z'));
-    expect(() => tokens.refresh(short)).toThrow(SessionTokenError);
     const other = SessionTokens.fromEnv({ SESSION_TOKEN_SECRET: 'b'.repeat(64) }).issue(PUBKEY).token;
-    expect(() => tokens.refresh(other)).toThrow(/Signature verification failed/);
+    expect(() => tokens.renewal(other)).toThrow(/Signature verification failed/);
+    expect(tokens.tokenId(other)).toBeNull();
+    expect(tokens.tokenId('a.b.c')).toBeNull();
+    const mine = tokens.issue(PUBKEY).token;
+    expect(tokens.tokenId(mine)).toBe(payload(mine).jti);
+  });
+
+  it('refuses a maximum age outside 1 second to 30 days', () => {
+    expect(() => SessionTokens.fromEnv({ ...STABLE_ENV, SESSION_MAX_AGE_SECONDS: '0' })).toThrow(/SESSION_MAX_AGE_SECONDS/);
+    expect(() => SessionTokens.fromEnv({ ...STABLE_ENV, SESSION_MAX_AGE_SECONDS: String(31 * 24 * 3600) })).toThrow(
+      /SESSION_MAX_AGE_SECONDS/,
+    );
+    expect(() => SessionTokens.fromEnv({ ...STABLE_ENV, SESSION_MAX_AGE_SECONDS: '1h' })).toThrow(/SESSION_MAX_AGE_SECONDS/);
   });
 });
-

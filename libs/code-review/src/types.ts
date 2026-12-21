@@ -143,12 +143,49 @@ export type FixStatus = 'queued' | 'running' | 'done' | 'failed';
  */
 export type FixOutcomeStatus = 'fixed' | 'human' | 'not-a-problem' | 'failed';
 
+/** A way to resolve a finding that needs a person, one of up to three Lyzard offers. */
+export interface FixOption {
+  title: string;
+  /** What it does and what it costs, as inline Markdown. */
+  detail: string;
+}
+
+/** One search-and-replace edit of a prepared change; an empty `find` creates the file. */
+export interface FixEdit {
+  path: string;
+  find: string;
+  replace: string;
+}
+
+/**
+ * A change Lyzard wrote to files CI or the build run on their own: it is not committed until a
+ * person has seen `diff` and applies it. The bot then builds the diff again from `edits` on the
+ * branch and commits them only when it equals `diff`, so what is committed is what was read.
+ */
+export interface PreparedChange {
+  /** A unified diff of `edits` against the branch Lyzard read, for a person to read before applying. */
+  diff: string;
+  edits: FixEdit[];
+}
+
 export interface FixOutcome {
   findingId: string;
   status: FixOutcomeStatus;
   /** One or two sentences from Lyzard: what changed, or why not. */
   note: string;
+  /** Only with `human`: up to three ways to resolve it, for a person to pick one. */
+  options?: FixOption[];
+  /** Only with `human`: the change Lyzard wrote but left for a person to apply. */
+  change?: PreparedChange;
 }
+
+/**
+ * What a person picked for the one finding of a fix, copied from the outcome Lyzard gave it: an
+ * option to carry out, or a prepared change to commit as it is.
+ */
+export type FixChoice =
+  | { kind: 'option'; number: number; title: string; detail: string }
+  | { kind: 'apply'; fromFix: string; diff: string; edits: FixEdit[] };
 
 /**
  * A request to fix findings of a finished project report: Lyzard changes the code on a new branch and
@@ -174,4 +211,6 @@ export interface ReportFix {
   pull: { number: number; url: string; branch: string } | null;
   outcomes: FixOutcome[];
   usage: Usage | null;
+  /** Set for a fix of one finding made from a pick on its outcome; null or absent otherwise. */
+  choice?: FixChoice | null;
 }

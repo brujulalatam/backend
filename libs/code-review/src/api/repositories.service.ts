@@ -139,7 +139,7 @@ export class RepositoriesService {
         );
       },
     );
-    if (!fix) throw new ApiError(409, 'nothing-to-fix');
+    if (!fix) throw new ApiError(409, request.scope === 'finding' && request.pick ? 'choice-unavailable' : 'nothing-to-fix');
     if (created) {
       this.queue.events.emit('job');
       this.logger.log(`fix requested: ${repo.owner}/${repo.name} report ${report.id}, ${fix.findingIds.length} finding(s), by ${session.user.login} (fix ${fix.id})`);

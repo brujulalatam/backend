@@ -198,8 +198,9 @@ export class AccountController {
    * `SESSION_MAX_AGE_SECONDS` (7 days by default). Access tokens never renew themselves.
    *
    * Each refresh token works once. Used again within `REFRESH_REUSE_GRACE_SECONDS` it is two tabs
-   * renewing at the same time: 409, and the session goes on with the tokens the first one got. Used
-   * again later it was copied: the whole session is revoked, the thief's tokens and the owner's alike.
+   * renewing at the same time: 409 with no tokens, and the session goes on with the tokens the first
+   * one got. Used again later it was copied: the whole session is revoked, the thief's tokens and the
+   * owner's alike. A copy that renewed first is caught at the owner's next renewal after the window.
    */
   @Post('auth/refresh')
   @HttpCode(200)
@@ -224,6 +225,10 @@ export class AccountController {
       }
       await this.store.claimNonce(`${REVOKED_SESSION_PREFIX}${claims.sid}`);
       throw new HttpError(401, 'This refresh token was already used. Sign in again.');
+    }
+    // A sign-out between the first check and the claim must win.
+    if (await this.store.nonceSeenAt(`${REVOKED_SESSION_PREFIX}${claims.sid}`)) {
+      throw new HttpError(401, 'This session was signed out. Sign in again.');
     }
     try {
       return sessionBody(this.tokens.continueSession(claims));

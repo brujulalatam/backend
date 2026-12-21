@@ -14,7 +14,7 @@ import type { Request } from 'express';
 import { errorWithType, nowSeconds, pyHead, pyStrip } from '@/marketplace/common/py';
 import { MARKETPLACE_SETTINGS, type MarketplaceSettings } from '@/marketplace/config/settings';
 import { CHALLENGE_TTL_SECONDS } from '@/marketplace/auth/challenges';
-import { SESSION_TOKENS, type SessionTokens } from '@/marketplace/auth/session-tokens';
+import { SESSION_TOKENS, SessionTokenError, type SessionTokens } from '@/marketplace/auth/session-tokens';
 import { WalletAuthService } from '@/marketplace/auth/wallet-auth.service';
 import { DetailExceptionFilter } from '@/marketplace/http/detail-exception.filter';
 import { HttpError } from '@/marketplace/http/errors';
@@ -170,6 +170,25 @@ export class AccountController {
     }
     const { token, expiresIn } = this.tokens.issue(body.publicKey);
     return { token, expires_in: expiresIn, token_type: 'Bearer' };
+  }
+
+  /**
+   * Renew a session without a new signature: `Authorization: Bearer <token>` with a token that has
+   * not expired, while the sign-in is younger than `SESSION_MAX_AGE_SECONDS` (7 days by default). The
+   * new token keeps the sign-in time, so renewing never stretches a session past that limit.
+   */
+  @Post('auth/refresh')
+  @HttpCode(200)
+  refresh(@Req() req: Request): Record<string, unknown> {
+    const header = req.header('authorization') ?? '';
+    if (!header.startsWith('Bearer ')) throw new HttpError(401, 'Authentication required. Use Authorization: Bearer <token>.');
+    try {
+      const { token, expiresIn } = this.tokens.refresh(header.slice(7).trim());
+      return { token, expires_in: expiresIn, token_type: 'Bearer' };
+    } catch (error) {
+      if (error instanceof SessionTokenError && error.expired) throw new HttpError(401, 'Session token expired. Sign in again.');
+      throw new HttpError(401, 'Invalid session token.');
+    }
   }
 
   @Get('profile')

@@ -115,3 +115,57 @@ describe('known weak secret guard', () => {
     expect(tokens.verify(token)).toBe(PUBKEY);
   });
 });
+
+describe('refresh', () => {
+  const payload = (token: string) => JSON.parse(Buffer.from(token.split('.')[1] as string, 'base64url').toString('utf8'));
+
+  it('renews a live session for the same wallet and keeps the sign-in time', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-21T10:00:00Z'));
+    const tokens = SessionTokens.fromEnv(STABLE_ENV);
+    const first = tokens.issue(PUBKEY).token;
+    const signedIn = payload(first).auth_time;
+    vi.setSystemTime(new Date('2026-12-21T10:50:00Z'));
+    const renewed = tokens.refresh(first);
+    expect(renewed.publicKey).toBe(PUBKEY);
+    expect(renewed.expiresIn).toBe(3600);
+    expect(tokens.verify(renewed.token)).toBe(PUBKEY);
+    expect(payload(renewed.token).auth_time).toBe(signedIn);
+    expect(payload(renewed.token).exp).toBe(Math.floor(Date.parse('2026-12-21T11:50:00Z') / 1000));
+  });
+
+  it('never outlives the maximum age, and refuses once it is reached', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-21T10:00:00Z'));
+    const tokens = SessionTokens.fromEnv({ ...STABLE_ENV, SESSION_MAX_AGE_SECONDS: '5400' });
+    const first = tokens.issue(PUBKEY).token;
+    vi.setSystemTime(new Date('2026-12-21T10:59:00Z'));
+    const second = tokens.refresh(first);
+    expect(second.expiresIn).toBe(1860); // 10:59 → 11:30, the 90 minutes after sign-in
+    vi.setSystemTime(new Date('2026-12-21T11:29:59Z'));
+    const third = tokens.refresh(second.token);
+    expect(third.expiresIn).toBe(1);
+    vi.setSystemTime(new Date('2026-12-21T11:29:59.500Z'));
+    const error = (() => {
+      try {
+        tokens.refresh(tokens.issue(PUBKEY, 60, Math.floor(Date.parse('2026-12-21T10:00:00Z') / 1000) - 1).token);
+      } catch (caught) {
+        return caught;
+      }
+    })();
+    expect(error).toBeInstanceOf(SessionTokenError);
+    expect((error as SessionTokenError).expired).toBe(true);
+  });
+
+  it('refuses an expired or forged token', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-21T10:00:00Z'));
+    const tokens = SessionTokens.fromEnv(STABLE_ENV);
+    const short = tokens.issue(PUBKEY, 60).token;
+    vi.setSystemTime(new Date('2026-12-21T10:02:00Z'));
+    expect(() => tokens.refresh(short)).toThrow(SessionTokenError);
+    const other = SessionTokens.fromEnv({ SESSION_TOKEN_SECRET: 'b'.repeat(64) }).issue(PUBKEY).token;
+    expect(() => tokens.refresh(other)).toThrow(/Signature verification failed/);
+  });
+});
+

@@ -62,20 +62,35 @@ function fromB64url(segment: string): Buffer {
   return Buffer.from(segment, 'base64url');
 }
 
+/** How long a session can be renewed without signing in again, by default: 7 days. */
+export const DEFAULT_SESSION_MAX_AGE_SECONDS = 7 * 24 * 3600;
+
+function integerEnv(env: Env, name: string, fallback: string): number {
+  const raw = (env[name] ?? fallback).trim();
+  if (!/^[+-]?\d+$/.test(raw)) throw new Error(`invalid ${name}: '${raw}'`);
+  return Number.parseInt(raw, 10);
+}
+
 export class SessionTokens {
   readonly defaultTtlSeconds: number;
+  /** Seconds after the sign-in (`auth_time`) during which `refresh` renews a session. */
+  readonly maxAgeSeconds: number;
 
   constructor(
     private readonly secret: string,
     ttlSeconds?: number,
+    maxAgeSeconds?: number,
   ) {
     this.defaultTtlSeconds = ttlSeconds ?? 3600;
+    this.maxAgeSeconds = maxAgeSeconds ?? DEFAULT_SESSION_MAX_AGE_SECONDS;
   }
 
   static fromEnv(env: Env = process.env): SessionTokens {
-    const ttlRaw = (env.SESSION_TOKEN_TTL_SECONDS ?? '3600').trim();
-    if (!/^[+-]?\d+$/.test(ttlRaw)) throw new Error(`invalid SESSION_TOKEN_TTL_SECONDS: '${ttlRaw}'`);
-    return new SessionTokens(loadSessionSecret(env), Number.parseInt(ttlRaw, 10));
+    return new SessionTokens(
+      loadSessionSecret(env),
+      integerEnv(env, 'SESSION_TOKEN_TTL_SECONDS', '3600'),
+      integerEnv(env, 'SESSION_MAX_AGE_SECONDS', String(DEFAULT_SESSION_MAX_AGE_SECONDS)),
+    );
   }
 
   /** A key for another purpose (e.g. sign-in challenges), derived from the session secret. */
@@ -83,13 +98,22 @@ export class SessionTokens {
     return createHmac('sha256', this.secret).update(`brujula-derived-key\n${purpose}`).digest();
   }
 
-  /** Issue a JWT bound to `publicKey`. Returns the token and its lifetime in seconds. */
-  issue(publicKey: string, ttlSeconds?: number): { token: string; expiresIn: number } {
+  /**
+   * Issue a JWT bound to `publicKey`. Returns the token and its lifetime in seconds. `authTime` is when
+   * the wallet signed in (`auth_time`, kept across renewals); a new sign-in leaves it out.
+   */
+  issue(publicKey: string, ttlSeconds?: number, authTime?: number): { token: string; expiresIn: number } {
     const ttl = ttlSeconds ?? this.defaultTtlSeconds;
     const now = Math.floor(Date.now() / 1000);
     const header = b64url(JSON.stringify({ alg: 'HS256', typ: 'JWT' }));
     const payload = b64url(
-      JSON.stringify({ sub: publicKey, iat: now, exp: now + ttl, jti: randomUUID().replace(/-/g, '') }),
+      JSON.stringify({
+        sub: publicKey,
+        iat: now,
+        exp: now + ttl,
+        auth_time: authTime ?? now,
+        jti: randomUUID().replace(/-/g, ''),
+      }),
     );
     const signature = b64url(createHmac('sha256', this.secret).update(`${header}.${payload}`).digest());
     return { token: `${header}.${payload}.${signature}`, expiresIn: ttl };
@@ -101,6 +125,29 @@ export class SessionTokens {
    * can answer "sign in again" rather than "invalid".
    */
   verify(token: string): string {
+    const sub = this.decode(token).sub;
+    if (typeof sub !== 'string' || !sub) throw new SessionTokenError('Token missing sub claim');
+    return sub;
+  }
+
+  /**
+   * A new token for the same wallet without signing again, while the session is younger than
+   * `maxAgeSeconds` since its sign-in: the dashboard renews it while the person works, so it does not
+   * end every hour. The new token never outlives that limit. Throws `SessionTokenError` (expired) past it.
+   */
+  refresh(token: string): { token: string; expiresIn: number; publicKey: string } {
+    const publicKey = this.verify(token);
+    const payload = this.decode(token);
+    const now = Math.floor(Date.now() / 1000);
+    const authTime = typeof payload.auth_time === 'number' ? payload.auth_time : typeof payload.iat === 'number' ? payload.iat : now;
+    const left = authTime + this.maxAgeSeconds - now;
+    if (left <= 0) throw new SessionTokenError('The session is too old to renew. Sign in again.', true);
+    const issued = this.issue(publicKey, Math.min(this.defaultTtlSeconds, left), authTime);
+    return { ...issued, publicKey };
+  }
+
+  /** The checked payload: signature, algorithm and time claims. */
+  private decode(token: string): Record<string, unknown> {
     const parts = token.split('.');
     if (parts.length !== 3) throw new SessionTokenError('Not enough segments');
     const [headerB64, payloadB64, signatureB64] = parts as [string, string, string];
@@ -143,10 +190,7 @@ export class SessionTokens {
       if (typeof payload.exp !== 'number') throw new SessionTokenError('Expiration Time claim (exp) must be an integer.');
       if (payload.exp <= now) throw new SessionTokenError('Signature has expired', true);
     }
-
-    const sub = payload.sub;
-    if (typeof sub !== 'string' || !sub) throw new SessionTokenError('Token missing sub claim');
-    return sub;
+    return payload;
   }
 }
 

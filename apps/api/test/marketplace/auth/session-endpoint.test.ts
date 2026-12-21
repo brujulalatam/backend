@@ -88,3 +88,32 @@ describe('POST /api/auth/session', () => {
     expect(resp.status).toBe(400);
   });
 });
+
+describe('POST /api/auth/refresh', () => {
+  it('renews a session token without a new signature', async () => {
+    h = await createMarketplaceApp({ env: SECRET_ENV });
+    const kp = Keypair.random();
+    const { challenge, signedXdr } = await signChallengeTx(h, kp);
+    const exchange = await h.request('/api/auth/session', postJson({ publicKey: kp.publicKey(), challenge, signedXdr }));
+    const { token } = (await exchange.json()) as { token: string };
+
+    const resp = await h.request('/api/auth/refresh', { method: 'POST', headers: { authorization: `Bearer ${token}` } });
+    expect(resp.status).toBe(200);
+    const body = (await resp.json()) as { token: string; expires_in: number; token_type: string };
+    expect(body.token_type).toBe('Bearer');
+    expect(body.expires_in).toBe(3600);
+    expect(body.token).not.toBe(token);
+
+    // The renewed token authenticates like the first one (404 = auth passed).
+    const later = await h.request('/api/result/nonexistent-task/auth', { headers: { authorization: `Bearer ${body.token}` } });
+    expect(later.status).toBe(404);
+  });
+
+  it('needs a valid token', async () => {
+    h = await createMarketplaceApp({ env: SECRET_ENV });
+    expect((await h.request('/api/auth/refresh', { method: 'POST' })).status).toBe(401);
+    const forged = await h.request('/api/auth/refresh', { method: 'POST', headers: { authorization: 'Bearer a.b.c' } });
+    expect(forged.status).toBe(401);
+  });
+});
+

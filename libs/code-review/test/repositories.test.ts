@@ -4,8 +4,9 @@ import type { SessionContext, SessionsStore } from '@/auth/sessions.store';
 import type { StateStore } from '@/bot/state.store';
 import { GitHubStatusError, GitHubWeb, type WebGitHub } from '@/github/web-github';
 import type { EnqueueInput, QueueService } from '@/queue/queue.service';
+import type { FixesStore, NewFix } from '@/reports/fixes.store';
 import type { ReportsStore } from '@/reports/reports.store';
-import type { PullStatus, WebPull, WebRepo } from '@/types';
+import type { ProjectReport, PullStatus, ReportFix, WebPull, WebRepo } from '@/types';
 import { errorOf, testConfig } from '@test/helpers';
 
 const repo = (overrides: Partial<WebRepo> = {}): WebRepo => ({
@@ -23,7 +24,39 @@ const repo = (overrides: Partial<WebRepo> = {}): WebRepo => ({
 
 const pull: WebPull = { number: 7, title: 'Fix', author: 'ana', headRef: 'fix', draft: false, updatedAt: '2026-12-17T00:00:00Z', htmlUrl: 'https://github.com/Acme/App/pull/7' };
 
-function setup(repos: WebRepo[], options: { fail?: number } = {}) {
+const finding = (id: string) => ({
+  id,
+  path: 'src/app.ts',
+  startLine: 3,
+  endLine: 4,
+  severity: 'major' as const,
+  category: 'bug',
+  title: `Problem ${id}`,
+  explanation: 'x',
+  recommendation: 'y',
+});
+
+const doneReport = (overrides: Partial<ProjectReport> = {}): ProjectReport => ({
+  id: '20261221000000000-abcdef',
+  owner: 'Acme',
+  repo: 'App',
+  branch: 'main',
+  sha: 'a'.repeat(40),
+  requestedBy: 'ana',
+  language: 'es',
+  status: 'done',
+  progress: null,
+  createdAt: '2026-12-21T00:00:00Z',
+  finishedAt: '2026-12-21T00:10:00Z',
+  error: null,
+  coverage: null,
+  result: { summary: 's', architecture: 'a', strengths: [], risk: 'high', findings: [finding('f1'), finding('f2')], recommendations: [] },
+  usage: null,
+  anchor: null,
+  ...overrides,
+});
+
+function setup(repos: WebRepo[], options: { fail?: number; report?: ProjectReport | null; nothingToFix?: boolean } = {}) {
   const session: SessionContext = { sessionId: 's1', user: { id: 1, login: 'ana', name: null, avatarUrl: '' }, githubToken: 'ghu_x' };
   const github: WebGitHub = {
     authorizeUrl: () => '',
@@ -39,15 +72,32 @@ function setup(repos: WebRepo[], options: { fail?: number } = {}) {
   const revoked: string[] = [];
   const jobs: EnqueueInput[] = [];
   const status = { number: 7, openFindings: { critical: 0, major: 1, minor: 0, nit: 0 } } as PullStatus;
+  const fixRequests: NewFix[] = [];
+  const report = options.report === undefined ? doneReport() : options.report;
+  const fixes = {
+    create: async (input: NewFix, onCreate: (fix: ReportFix, client: unknown) => Promise<void>) => {
+      fixRequests.push(input);
+      if (options.nothingToFix) return { fix: null, created: false };
+      const fix = { id: '20261221000001000-123456', findingIds: input.request.scope === 'finding' ? [input.request.findingId] : ['f1', 'f2'] } as ReportFix;
+      await onCreate(fix, {});
+      return { fix, created: true };
+    },
+  } as unknown as FixesStore;
   const service = new RepositoriesService(
     testConfig({ appSlug: null }),
     github,
     { revoke: async (id: string) => void revoked.push(id) } as unknown as SessionsStore,
-    { list: async () => [], createUnlessActive: async () => ({ report: { id: 'r', status: 'queued' }, created: true }) } as unknown as ReportsStore,
+    {
+      list: async () => [],
+      createUnlessActive: async () => ({ report: { id: 'r', status: 'queued' }, created: true }),
+      getForRepo: async (owner: string, name: string, id: string) =>
+        report && owner === 'Acme' && name === 'App' && id === report.id ? { report, ledgerKey: null, installationId: 42 } : null,
+    } as unknown as ReportsStore,
     { pullStatuses: async () => new Map([[7, status]]), latestAppSlug: async () => 'lyzard-dev' } as unknown as StateStore,
     { enqueue: async (job: EnqueueInput) => (jobs.push(job), { id: '1', coalesced: false, duplicate: false }), events: { emit: () => true } } as unknown as QueueService,
+    fixes,
   );
-  return { service, session, revoked, jobs, status };
+  return { service, session, revoked, jobs, status, fixRequests };
 }
 
 describe('repository access', () => {
@@ -81,6 +131,44 @@ describe('repository access', () => {
         payload: { installationId: 42, pr: { owner: 'Acme', repo: 'App', number: 7 }, request: { requestedBy: 'ana', source: 'web' } },
       },
     ]);
+  });
+
+  describe('report fixes', () => {
+    const reportId = '20261221000000000-abcdef';
+
+    it('queues one fix job per request, for a finding or for all of them', async () => {
+      const { service, session, jobs, fixRequests } = setup([repo()]);
+      await service.startFix(session, 'acme', 'app', reportId, { scope: 'finding', findingId: 'f2' });
+      await service.startFix(session, 'acme', 'app', reportId, { scope: 'all' });
+      expect(fixRequests.map((request) => request.request)).toEqual([{ scope: 'finding', findingId: 'f2' }, { scope: 'all' }]);
+      expect(fixRequests[0]).toMatchObject({ requestedBy: 'ana', installationId: 42 });
+      expect(jobs).toEqual([
+        { type: 'repo.fix', serialKey: 'fix:acme/app', maxAttempts: 1, payload: { installationId: 42, fixId: '20261221000001000-123456' } },
+        { type: 'repo.fix', serialKey: 'fix:acme/app', maxAttempts: 1, payload: { installationId: 42, fixId: '20261221000001000-123456' } },
+      ]);
+    });
+
+    it('needs write access, a finished report and a finding of that report', async () => {
+      expect(await errorOf(() => setup([repo({ canWrite: false })]).service.startFix(setup([]).session, 'Acme', 'App', reportId, { scope: 'all' }))).toEqual({
+        status: 403,
+        code: 'no-write',
+      });
+      const { service, session, jobs } = setup([repo()]);
+      expect(await errorOf(() => service.startFix(session, 'Acme', 'App', '20261221000000000-ffffff', { scope: 'all' }))).toEqual({ status: 404, code: 'not-found' });
+      expect(await errorOf(() => service.startFix(session, 'Acme', 'App', reportId, { scope: 'finding', findingId: 'nope' }))).toEqual({
+        status: 404,
+        code: 'unknown-finding',
+      });
+      const running = setup([repo()], { report: doneReport({ status: 'running', result: null }) });
+      expect(await errorOf(() => running.service.startFix(running.session, 'Acme', 'App', reportId, { scope: 'all' }))).toEqual({ status: 409, code: 'report-not-done' });
+      expect(jobs).toHaveLength(0);
+    });
+
+    it('answers 409 when every finding is fixed or being fixed', async () => {
+      const { service, session, jobs } = setup([repo()], { nothingToFix: true });
+      expect(await errorOf(() => service.startFix(session, 'Acme', 'App', reportId, { scope: 'all' }))).toEqual({ status: 409, code: 'nothing-to-fix' });
+      expect(jobs).toHaveLength(0);
+    });
   });
 
   it('refuses a project review of a branch that does not exist', async () => {

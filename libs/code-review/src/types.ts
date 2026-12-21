@@ -134,3 +134,44 @@ export interface RepositoryView {
 
 /** Whether a finished report still matches its record on Stellar; null while unknown or unfinished. */
 export type AnchorCheck = 'verified' | 'mismatch' | 'unrecorded' | null;
+
+export type FixStatus = 'queued' | 'running' | 'done' | 'failed';
+
+/**
+ * What a fix did with one finding: changed the code (`fixed`), left it to a person (`human`), found
+ * it is not a problem (`not-a-problem`), or could not produce a change that applies (`failed`).
+ */
+export type FixOutcomeStatus = 'fixed' | 'human' | 'not-a-problem' | 'failed';
+
+export interface FixOutcome {
+  findingId: string;
+  status: FixOutcomeStatus;
+  /** One or two sentences from Lyzard: what changed, or why not. */
+  note: string;
+}
+
+/**
+ * A request to fix findings of a finished project report: Lyzard changes the code on a new branch and
+ * opens one pull request against the report's branch, which it then reviews like any other.
+ */
+export interface ReportFix {
+  id: string;
+  reportId: string;
+  owner: string;
+  repo: string;
+  /** `finding`: one finding; `all`: every finding of the report not fixed or being fixed yet. */
+  scope: 'finding' | 'all';
+  findingIds: string[];
+  status: FixStatus;
+  requestedBy: string;
+  language: Language;
+  createdAt: string;
+  finishedAt: string | null;
+  error: string | null;
+  /** Big fixes are written in parts; null while queued and once finished. */
+  progress: { part: number; parts: number } | null;
+  /** The pull request with the fixes; null until it is opened, and when nothing could be fixed. */
+  pull: { number: number; url: string; branch: string } | null;
+  outcomes: FixOutcome[];
+  usage: Usage | null;
+}

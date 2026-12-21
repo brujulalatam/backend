@@ -6,9 +6,10 @@ import { ApiError, notFound } from '@/errors';
 import type { ApiRequest, ApiResponse } from '@/http';
 import { waitForJob } from '@/queue/long-poll';
 import { QueueService } from '@/queue/queue.service';
+import { FIX_ID, FixesStore } from '@/reports/fixes.store';
 import { REPORT_ID } from '@/reports/report';
 import { ReportsStore } from '@/reports/reports.store';
-import type { ProjectReport, PullStatus } from '@/types';
+import type { ProjectReport, PullStatus, ReportFix } from '@/types';
 import { parse } from '@/validation';
 
 const JOB_ID = /^\d{1,18}$/;
@@ -38,6 +39,16 @@ const ReportSchema = z
   })
   .passthrough();
 const SaveReportSchema = z.object({ report: ReportSchema, ledgerKey: z.string().regex(/^[0-9a-f]{64}$/).optional() });
+const FixSchema = z
+  .object({
+    id: z.string().regex(FIX_ID),
+    reportId: z.string().regex(REPORT_ID),
+    owner: text(100),
+    repo: text(100),
+    status: z.enum(['queued', 'running', 'done', 'failed']),
+  })
+  .passthrough();
+const SaveFixSchema = z.object({ fix: FixSchema });
 const RoutingSchema = z.object({ scope: text(300), stats: object, revision: z.number().int().min(0) });
 const SpendSchema = z.object({ usd: z.number().finite().min(0).max(10_000) });
 const ThrottleSchema = z.object({ key: text(300), intervalMs: z.number().int().min(1).max(30 * 86_400_000) });
@@ -74,6 +85,7 @@ export class BotController {
   constructor(
     private readonly queue: QueueService,
     private readonly reports: ReportsStore,
+    private readonly fixes: FixesStore,
     private readonly state: StateStore,
   ) {}
 
@@ -155,6 +167,29 @@ export class BotController {
     const outcome = await this.reports.save(report as unknown as ProjectReport, ledgerKey ?? null);
     if (outcome === 'not-found') throw notFound();
     if (outcome === 'finished') throw new ApiError(409, 'report-finished');
+    if (outcome === 'mismatch') throw new ApiError(409, 'repository-mismatch');
+    return { status: 'saved' };
+  }
+
+  /** A fix with the report it fixes, which the bot needs to find the findings. */
+  @Get('fixes/:id')
+  async fix(@Param('id') id: string): Promise<{ fix: ReportFix; report: ProjectReport }> {
+    if (!FIX_ID.test(id)) throw notFound();
+    const stored = await this.fixes.get(id);
+    if (!stored) throw notFound();
+    const report = await this.reports.get(stored.fix.reportId);
+    if (!report) throw notFound();
+    return { fix: stored.fix, report: report.report };
+  }
+
+  @Put('fixes/:id')
+  @HttpCode(200)
+  async saveFix(@Param('id') id: string, @Body() body: unknown): Promise<{ status: 'saved' }> {
+    const { fix } = parse(SaveFixSchema, body);
+    if (fix.id !== id) throw new ApiError(400, 'id-mismatch');
+    const outcome = await this.fixes.save(fix as unknown as ReportFix);
+    if (outcome === 'not-found') throw notFound();
+    if (outcome === 'finished') throw new ApiError(409, 'fix-finished');
     if (outcome === 'mismatch') throw new ApiError(409, 'repository-mismatch');
     return { status: 'saved' };
   }

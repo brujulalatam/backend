@@ -14,7 +14,7 @@ describe.skipIf(!TEST_DATABASE_URL)('job queue (Postgres)', () => {
   });
   afterAll(async () => db?.close());
   beforeEach(async () => {
-    await db.pool.query('TRUNCATE code_review_jobs, code_review_job_dedupe, code_review_deliveries, code_review_reports');
+    await db.pool.query('TRUNCATE code_review_jobs, code_review_job_dedupe, code_review_deliveries, code_review_fixes, code_review_reports');
   });
 
   const expireLease = (id: string) => db.pool.query(`UPDATE code_review_jobs SET lease_expires_at = now() - interval '1 second' WHERE id = $1`, [id]);

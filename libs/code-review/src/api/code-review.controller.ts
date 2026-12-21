@@ -6,9 +6,10 @@ import { SessionGuard } from '@/auth/session.guard';
 import type { SessionContext } from '@/auth/sessions.store';
 import { notFound, unauthorized } from '@/errors';
 import type { ApiRequest } from '@/http';
+import { FixesStore } from '@/reports/fixes.store';
 import { REPORT_ID } from '@/reports/report';
 import { ReportsStore } from '@/reports/reports.store';
-import type { AnchorCheck, Language, ProjectReport, ProjectStatus, RepositoryView, WebRepo, WebUser } from '@/types';
+import type { AnchorCheck, Language, ProjectReport, ProjectStatus, ReportFix, RepositoryView, WebRepo, WebUser } from '@/types';
 import { parse } from '@/validation';
 
 const OWNER = /^[A-Za-z0-9-]{1,39}$/;
@@ -16,6 +17,8 @@ const NAME = /^[A-Za-z0-9._-]{1,100}$/;
 const PULL = /^\d{1,9}$/;
 
 const ProjectSchema = z.object({ branch: z.string().min(1).max(255), language: z.enum(['en', 'es']).optional() });
+/** Without `findingId`, every finding of the report that no fix covers yet. */
+const FixSchema = z.object({ findingId: z.string().min(1).max(100).optional() });
 
 function repoParams(owner: string, repo: string): void {
   if (!OWNER.test(owner) || !NAME.test(repo)) throw notFound();
@@ -40,6 +43,7 @@ export class CodeReviewController {
     private readonly repositories: RepositoriesService,
     private readonly reports: ReportsStore,
     private readonly anchors: AnchorService,
+    private readonly fixes: FixesStore,
   ) {}
 
   @Get('me')
@@ -93,12 +97,29 @@ export class CodeReviewController {
     @Param('owner') owner: string,
     @Param('repo') repo: string,
     @Param('id') id: string,
-  ): Promise<{ report: ProjectReport; anchor: AnchorCheck }> {
+  ): Promise<{ report: ProjectReport; anchor: AnchorCheck; fixes: ReportFix[] }> {
     repoParams(owner, repo);
     if (!REPORT_ID.test(id)) throw notFound();
     const found = await this.repositories.repository(session(request), owner, repo);
     const stored = await this.reports.getForRepo(found.owner, found.name, id);
     if (!stored) throw notFound();
-    return { report: stored.report, anchor: await this.anchors.check(stored) };
+    const [anchor, fixes] = await Promise.all([this.anchors.check(stored), this.fixes.list(stored.report.id)]);
+    return { report: stored.report, anchor, fixes };
+  }
+
+  @Post('repos/:owner/:repo/reports/:id/fixes')
+  @HttpCode(202)
+  async fix(
+    @Req() request: ApiRequest,
+    @Param('owner') owner: string,
+    @Param('repo') repo: string,
+    @Param('id') id: string,
+    @Body() body: unknown,
+  ): Promise<{ fix: ReportFix }> {
+    repoParams(owner, repo);
+    if (!REPORT_ID.test(id)) throw notFound();
+    const { findingId } = parse(FixSchema, body ?? {});
+    const fix = await this.repositories.startFix(session(request), owner, repo, id, findingId ? { scope: 'finding', findingId } : { scope: 'all' });
+    return { fix };
   }
 }

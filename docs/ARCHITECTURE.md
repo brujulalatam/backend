@@ -108,7 +108,10 @@ Data:
   access; 403 `{ "error": "no-write" }` otherwise)
 - `POST /v1/code-review/repos/:owner/:repo/projects` `{ "branch": string }` → `202 { "reportId": string,
   "status": "queued" | "running" }` (an already running report of that branch is returned instead of a new one)
-- `GET /v1/code-review/repos/:owner/:repo/reports/:id` → `{ "report": ProjectReport, "anchor": AnchorCheck }`
+- `GET /v1/code-review/repos/:owner/:repo/reports/:id` → `{ "report": ProjectReport, "anchor": AnchorCheck,
+  "fixes": ReportFix[] }`
+- `POST /v1/code-review/repos/:owner/:repo/reports/:id/fixes` `{ "findingId"?: string }` → `202 { "fix": ReportFix }`
+  (one finding, or without `findingId` every finding no fix covers yet; Lyzard opens a pull request with the fix)
 
 Errors are `{ "error": "<code>" }` with codes the dashboard maps to its i18n notices (`not-found`, `no-write`,
 `unauthorized`, `rate-limited`, ...). Every repository route checks, with the user's own GitHub token, that the

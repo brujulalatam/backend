@@ -13,6 +13,7 @@ import { GitHubWeb } from '@/github/web-github';
 import { StellarRecordReader } from '@/ledger/record-reader';
 import { QueueService } from '@/queue/queue.service';
 import { SchedulerService } from '@/queue/scheduler.service';
+import { FixesStore } from '@/reports/fixes.store';
 import { ReportsStore } from '@/reports/reports.store';
 import { CODE_REVIEW_CONFIG, RECORD_READER, WEB_GITHUB } from '@/tokens';
 import { DeliveriesStore } from '@/webhooks/deliveries.store';
@@ -41,6 +42,7 @@ import { GitHubWebhooksController } from '@/webhooks/webhooks.controller';
     QueueService,
     DeliveriesStore,
     ReportsStore,
+    FixesStore,
     StateStore,
     SessionsStore,
     SessionGuard,

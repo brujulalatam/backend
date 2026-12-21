@@ -137,5 +137,23 @@ export const codeReviewMigrations: MigrationSet = {
         ALTER TABLE code_review_tickets ADD COLUMN nonce_hash TEXT NOT NULL;
       `,
     },
+    {
+      // Fixes asked for from a project report. Reports never change once finished (their digest is on
+      // Stellar), so what happened to each finding lives here; deleting a report deletes its fixes.
+      name: '0003_report_fixes',
+      sql: `
+        CREATE TABLE IF NOT EXISTS code_review_fixes (
+          id TEXT PRIMARY KEY,
+          report_id TEXT NOT NULL REFERENCES code_review_reports (id) ON DELETE CASCADE,
+          repo_key TEXT NOT NULL,
+          status TEXT NOT NULL CHECK (status IN ('queued', 'running', 'done', 'failed')),
+          installation_id BIGINT,
+          fix JSONB NOT NULL,
+          created_at TIMESTAMPTZ NOT NULL,
+          updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+        );
+        CREATE INDEX IF NOT EXISTS code_review_fixes_report ON code_review_fixes (report_id, id DESC);
+      `,
+    },
   ],
 };

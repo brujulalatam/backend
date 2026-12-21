@@ -16,6 +16,13 @@ export const PROJECT_JOB = 'repo.project';
 /** Shown on a report whose job died with its worker (Lyzard said the same after a restart). */
 export const INTERRUPTED_MESSAGE = 'Lyzard restarted while this review was running. Start it again.';
 
+/** The job type of report fixes: a dead one fails its fix. */
+export const FIX_JOB = 'repo.fix';
+
+/** Shown on a fix whose job died with its worker, or could not run at all. */
+export const FIX_INTERRUPTED_MESSAGE = 'Lyzard restarted while this fix was running. Ask for it again.';
+export const FIX_DEAD_MESSAGE = 'The fix could not run. Ask for it again.';
+
 /** Retry delay after the given number of attempts: 30 s, 1 min, 2 min, ... up to 15 min. */
 export function backoffSeconds(attempts: number): number {
   return Math.min(900, 30 * 2 ** Math.max(0, attempts - 1));
@@ -238,7 +245,10 @@ export class QueueService {
       const status = await this.statusFor(id, leaseToken);
       return status === 'dead' || status === 'superseded' ? { status, runAfter: null } : null;
     }
-    if (row.status === 'dead') await this.failDeadReports([{ type: row.type, payload: row.payload }], 'The review could not run. Start it again.');
+    if (row.status === 'dead') {
+      await this.failDeadReports([{ type: row.type, payload: row.payload }], 'The review could not run. Start it again.');
+      await this.failDeadFixes([{ type: row.type, payload: row.payload }], FIX_DEAD_MESSAGE);
+    }
     if (row.status === 'queued') this.events.emit('job');
     return { status: row.status, runAfter: row.status === 'queued' ? row.run_after.toISOString() : null };
   }
@@ -274,7 +284,10 @@ export class QueueService {
       ),
     );
     const dead = result.rows.filter((row) => row.status === 'dead');
-    if (dead.length > 0) await this.failDeadReports(dead, INTERRUPTED_MESSAGE);
+    if (dead.length > 0) {
+      await this.failDeadReports(dead, INTERRUPTED_MESSAGE);
+      await this.failDeadFixes(dead, FIX_INTERRUPTED_MESSAGE);
+    }
     if (result.rows.some((row) => row.status === 'queued')) this.events.emit('job');
     return result.rowCount ?? 0;
   }
@@ -312,6 +325,22 @@ export class QueueService {
     await this.pool.query(
       `UPDATE code_review_reports SET status = 'failed', updated_at = now(),
          report = report || jsonb_build_object('status', 'failed', 'progress', NULL, 'error', $2::text,
+           'finishedAt', to_char(now() AT TIME ZONE 'utc', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))
+       WHERE id = ANY($1::text[]) AND status IN ('queued', 'running')`,
+      [ids, message],
+    );
+  }
+
+  /** A fix whose job died will never finish: it says so, and its findings can be fixed again. */
+  private async failDeadFixes(rows: Array<{ type: string; payload: unknown }>, message: string): Promise<void> {
+    const ids = rows
+      .filter((row) => row.type === FIX_JOB)
+      .map((row) => (row.payload as { fixId?: unknown } | null)?.fixId)
+      .filter((id): id is string => typeof id === 'string');
+    if (ids.length === 0) return;
+    await this.pool.query(
+      `UPDATE code_review_fixes SET status = 'failed', updated_at = now(),
+         fix = fix || jsonb_build_object('status', 'failed', 'progress', NULL, 'error', $2::text,
            'finishedAt', to_char(now() AT TIME ZONE 'utc', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))
        WHERE id = ANY($1::text[]) AND status IN ('queued', 'running')`,
       [ids, message],

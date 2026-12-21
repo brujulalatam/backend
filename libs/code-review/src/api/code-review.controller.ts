@@ -18,7 +18,16 @@ const PULL = /^\d{1,9}$/;
 
 const ProjectSchema = z.object({ branch: z.string().min(1).max(255), language: z.enum(['en', 'es']).optional() });
 /** Without `findingId`, every finding of the report that no fix covers yet. */
-const FixSchema = z.object({ findingId: z.string().min(1).max(100).optional() });
+/** `option` (1 to 3) or `apply` pick from the finding's outcome, so they need its `findingId`. */
+const FixSchema = z
+  .object({
+    findingId: z.string().min(1).max(100).optional(),
+    option: z.number().int().min(1).max(3).optional(),
+    apply: z.literal(true).optional(),
+  })
+  .refine((body) => (body.option === undefined && body.apply === undefined) || (body.findingId !== undefined && (body.option === undefined || body.apply === undefined)), {
+    message: 'option and apply need a findingId, and only one of them',
+  });
 
 function repoParams(owner: string, repo: string): void {
   if (!OWNER.test(owner) || !NAME.test(repo)) throw notFound();
@@ -118,8 +127,9 @@ export class CodeReviewController {
   ): Promise<{ fix: ReportFix }> {
     repoParams(owner, repo);
     if (!REPORT_ID.test(id)) throw notFound();
-    const { findingId } = parse(FixSchema, body ?? {});
-    const fix = await this.repositories.startFix(session(request), owner, repo, id, findingId ? { scope: 'finding', findingId } : { scope: 'all' });
+    const { findingId, option, apply } = parse(FixSchema, body ?? {});
+    const pick = option !== undefined ? { option } : apply ? ({ apply: true } as const) : undefined;
+    const fix = await this.repositories.startFix(session(request), owner, repo, id, findingId ? { scope: 'finding', findingId, ...(pick ? { pick } : {}) } : { scope: 'all' });
     return { fix };
   }
 }

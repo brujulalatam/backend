@@ -2,13 +2,19 @@ import { Inject, Injectable } from '@nestjs/common';
 import { PG_POOL } from '@brujula/database';
 import type { Pool, PoolClient } from 'pg';
 import { newReportId, repoKey } from '@/reports/report';
-import type { ProjectReport, ReportFix } from '@/types';
+import type { FixChoice, ProjectReport, ReportFix } from '@/types';
 
 /** Fix ids look like report ids: a millisecond timestamp and a random suffix. */
 export { REPORT_ID as FIX_ID } from '@/reports/report';
 
-/** One finding, or every finding of the report that is not fixed or being fixed yet. */
-export type FixRequest = { scope: 'finding'; findingId: string } | { scope: 'all' };
+/**
+ * What a person picks on a finding's outcome: one of the options Lyzard offered (1 to 3), or the
+ * change it prepared, to be committed as it is.
+ */
+export type FixPick = { option: number } | { apply: true };
+
+/** One finding (maybe with a pick), or every finding of the report that is not fixed or being fixed yet. */
+export type FixRequest = { scope: 'finding'; findingId: string; pick?: FixPick } | { scope: 'all' };
 
 export interface NewFix {
   report: ProjectReport;
@@ -17,7 +23,8 @@ export interface NewFix {
   installationId: number;
 }
 
-export type CreateFixResult = { fix: ReportFix; created: boolean } | { fix: null; created: false };
+/** `unavailable`: the pick is not on the finding's newest outcome (another fix answered it since). */
+export type CreateFixResult = { fix: ReportFix; created: boolean } | { fix: null; created: false; unavailable?: boolean };
 
 export type FixSaveOutcome = 'saved' | 'not-found' | 'finished' | 'mismatch';
 
@@ -48,6 +55,26 @@ export function coveredFindings(fixes: ReportFix[]): Set<string> {
   return covered;
 }
 
+/**
+ * The pick, read from the newest finished fix that has an outcome for the finding (`fixes` newest
+ * first): the option it offered, or the change it prepared. Null when that outcome has neither, so a
+ * page that showed an older outcome cannot start a fix from it.
+ */
+export function choiceFor(fixes: ReportFix[], findingId: string, pick: FixPick): FixChoice | null {
+  for (const fix of fixes) {
+    if (isActive(fix)) continue;
+    const outcome = fix.outcomes.find((item) => item.findingId === findingId);
+    if (!outcome) continue;
+    if (outcome.status !== 'human') return null;
+    if ('option' in pick) {
+      const option = outcome.options?.[pick.option - 1];
+      return option ? { kind: 'option', number: pick.option, title: option.title, detail: option.detail } : null;
+    }
+    return outcome.change ? { kind: 'apply', fromFix: fix.id, diff: outcome.change.diff, edits: outcome.change.edits } : null;
+  }
+  return null;
+}
+
 /** Fixes of project report findings (`ReportFix`), one row each. */
 @Injectable()
 export class FixesStore {
@@ -66,12 +93,20 @@ export class FixesStore {
       await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`code-review:fix:${report.id}`]);
       const existing = await this.listWith(client, report.id);
       let findingIds: string[];
+      let choice: FixChoice | null = null;
       if (input.request.scope === 'finding') {
         const findingId = input.request.findingId;
         const active = existing.find((fix) => isActive(fix) && fix.findingIds.includes(findingId));
         if (active) {
           await client.query('COMMIT');
           return { fix: active, created: false };
+        }
+        if (input.request.pick) {
+          choice = choiceFor(existing, findingId, input.request.pick);
+          if (!choice) {
+            await client.query('COMMIT');
+            return { fix: null, created: false, unavailable: true };
+          }
         }
         findingIds = [findingId];
       } else {
@@ -100,6 +135,7 @@ export class FixesStore {
         pull: null,
         outcomes: [],
         usage: null,
+        choice,
       };
       await client.query(
         `INSERT INTO code_review_fixes (id, report_id, repo_key, status, installation_id, fix, created_at)
@@ -148,6 +184,7 @@ export class FixesStore {
       requestedBy: stored.requestedBy,
       language: stored.language,
       createdAt: stored.createdAt,
+      choice: stored.choice ?? null,
     };
     const result = await this.pool.query(
       `UPDATE code_review_fixes SET fix = $2::jsonb, status = $3, updated_at = now()

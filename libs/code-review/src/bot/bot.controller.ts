@@ -39,6 +39,15 @@ const ReportSchema = z
   })
   .passthrough();
 const SaveReportSchema = z.object({ report: ReportSchema, ledgerKey: z.string().regex(/^[0-9a-f]{64}$/).optional() });
+/** A change Lyzard prepared for a person to apply: what is shown, and exactly what would be committed. */
+const PreparedChangeSchema = z.object({
+  diff: z.string().min(1).max(20_000),
+  edits: z
+    .array(z.object({ path: text(500), find: z.string().max(30_000), replace: z.string().max(30_000) }))
+    .min(1)
+    .max(20)
+    .refine((edits) => edits.reduce((total, edit) => total + edit.find.length + edit.replace.length, 0) <= 60_000, 'the edits are too large'),
+});
 const FixSchema = z
   .object({
     id: z.string().regex(FIX_ID),
@@ -48,7 +57,15 @@ const FixSchema = z
     status: z.enum(['queued', 'running', 'done', 'failed']),
     pull: z.object({ number: z.number().int().min(1), url: z.string().url().max(500), branch: text(255) }).nullable().default(null),
     outcomes: z
-      .array(z.object({ findingId: text(100), status: z.enum(['fixed', 'human', 'not-a-problem', 'failed']), note: z.string().max(2000) }))
+      .array(
+        z.object({
+          findingId: text(100),
+          status: z.enum(['fixed', 'human', 'not-a-problem', 'failed']),
+          note: z.string().max(2000),
+          options: z.array(z.object({ title: z.string().min(1).max(200), detail: z.string().max(800) })).min(1).max(3).optional(),
+          change: PreparedChangeSchema.optional(),
+        }),
+      )
       .max(1000)
       .default([]),
   })

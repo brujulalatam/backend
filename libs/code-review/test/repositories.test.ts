@@ -4,9 +4,9 @@ import type { SessionContext, SessionsStore } from '@/auth/sessions.store';
 import type { StateStore } from '@/bot/state.store';
 import { GitHubStatusError, GitHubWeb, type WebGitHub } from '@/github/web-github';
 import type { EnqueueInput, QueueService } from '@/queue/queue.service';
-import type { FixesStore, NewFix } from '@/reports/fixes.store';
+import { type FixesStore, type NewFix, choiceFor } from '@/reports/fixes.store';
 import type { ReportsStore } from '@/reports/reports.store';
-import type { ProjectReport, PullStatus, ReportFix, WebPull, WebRepo } from '@/types';
+import type { FixOutcome, ProjectReport, PullStatus, ReportFix, WebPull, WebRepo } from '@/types';
 import { errorOf, testConfig } from '@test/helpers';
 
 const repo = (overrides: Partial<WebRepo> = {}): WebRepo => ({
@@ -168,6 +168,42 @@ describe('repository access', () => {
       const { service, session, jobs } = setup([repo()], { nothingToFix: true });
       expect(await errorOf(() => service.startFix(session, 'Acme', 'App', reportId, { scope: 'all' }))).toEqual({ status: 409, code: 'nothing-to-fix' });
       expect(jobs).toHaveLength(0);
+    });
+
+    it('passes a pick on to the store, and answers 409 choice-unavailable when it is gone', async () => {
+      const { service, session, fixRequests } = setup([repo()]);
+      await service.startFix(session, 'Acme', 'App', reportId, { scope: 'finding', findingId: 'f2', pick: { option: 2 } });
+      expect(fixRequests[0]!.request).toEqual({ scope: 'finding', findingId: 'f2', pick: { option: 2 } });
+      const gone = setup([repo()], { nothingToFix: true });
+      expect(await errorOf(() => gone.service.startFix(gone.session, 'Acme', 'App', reportId, { scope: 'finding', findingId: 'f2', pick: { apply: true } }))).toEqual({
+        status: 409,
+        code: 'choice-unavailable',
+      });
+    });
+  });
+
+  describe('picks on a finding outcome', () => {
+    const outcome = (fields: Partial<FixOutcome>): FixOutcome => ({ findingId: 'f1', status: 'human', note: 'n', ...fields });
+    const fix = (id: string, status: ReportFix['status'], outcomes: FixOutcome[]): ReportFix =>
+      ({ id, status, findingIds: ['f1'], outcomes, pull: null }) as unknown as ReportFix;
+    const options = [
+      { title: 'Pin by digest', detail: 'Exact, needs updates by hand.' },
+      { title: 'Pin by tag', detail: 'Simple, still mutable.' },
+    ];
+    const change = { diff: '--- a/Dockerfile\n+++ b/Dockerfile\n@@ -1 +1 @@\n-FROM node:22\n+FROM node:22@sha256:abc\n', edits: [{ path: 'Dockerfile', find: 'FROM node:22', replace: 'FROM node:22@sha256:abc' }] };
+
+    it('copies the option or the change from the newest finished outcome of the finding', () => {
+      const fixes = [fix('3', 'running', []), fix('2', 'done', [outcome({ options, change })]), fix('1', 'done', [outcome({ options: [options[1]!] })])];
+      expect(choiceFor(fixes, 'f1', { option: 2 })).toEqual({ kind: 'option', number: 2, title: 'Pin by tag', detail: 'Simple, still mutable.' });
+      expect(choiceFor(fixes, 'f1', { apply: true })).toEqual({ kind: 'apply', fromFix: '2', diff: change.diff, edits: change.edits });
+    });
+
+    it('refuses a pick the newest outcome does not offer', () => {
+      expect(choiceFor([fix('2', 'done', [outcome({ options })])], 'f1', { option: 3 })).toBeNull();
+      expect(choiceFor([fix('2', 'done', [outcome({ options })])], 'f1', { apply: true })).toBeNull();
+      // A newer outcome replaces the one the page showed: its options are gone.
+      expect(choiceFor([fix('2', 'done', [outcome({ status: 'failed' })]), fix('1', 'done', [outcome({ options, change })])], 'f1', { option: 1 })).toBeNull();
+      expect(choiceFor([fix('1', 'done', [outcome({ options })])], 'f9', { option: 1 })).toBeNull();
     });
   });
 

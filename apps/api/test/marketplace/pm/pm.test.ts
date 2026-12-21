@@ -82,7 +82,7 @@ describe('POST /api/pm session check', () => {
       body: JSON.stringify({ op: 'plan' }),
     });
     expect(refused.status).toBe(401);
-    expect(await refused.json()).toMatchObject({ reason: 'malformed' });
+    expect(await refused.json()).toMatchObject({ reason: 'bad_signature' });
   });
 });
 

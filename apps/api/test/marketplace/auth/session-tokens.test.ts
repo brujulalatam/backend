@@ -138,8 +138,8 @@ describe('sessions and refresh tokens', () => {
   it('never takes one kind of token for the other', () => {
     const tokens = SessionTokens.fromEnv(STABLE_ENV);
     const session = tokens.startSession(PUBKEY);
-    expect(() => tokens.verify(session.refreshToken)).toThrow(/Not an access token/);
-    expect(() => tokens.readRefresh(session.token)).toThrow(/Not a refresh token/);
+    expect(() => tokens.verify(session.refreshToken)).toThrow(SessionTokenError);
+    expect(() => tokens.readRefresh(session.token)).toThrow(SessionTokenError);
   });
 
   it('continues a session with the same id and sign-in time, never past its maximum age', () => {

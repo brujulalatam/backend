@@ -113,6 +113,8 @@ export class SessionTokens {
   readonly defaultTtlSeconds: number;
   /** Seconds after the sign-in (`auth_time`) during which a refresh token renews the session. */
   readonly maxAgeSeconds: number;
+  /** Signs refresh tokens, so no verifier holding only the session secret takes one for a session. */
+  private readonly refreshKey: Buffer;
 
   constructor(
     private readonly secret: string,
@@ -121,6 +123,7 @@ export class SessionTokens {
   ) {
     this.defaultTtlSeconds = ttlSeconds ?? 3600;
     this.maxAgeSeconds = maxAgeSeconds ?? DEFAULT_SESSION_MAX_AGE_SECONDS;
+    this.refreshKey = this.deriveKey('session-refresh-token');
     if (!Number.isSafeInteger(this.maxAgeSeconds) || this.maxAgeSeconds <= 0 || this.maxAgeSeconds > MAX_SESSION_MAX_AGE_SECONDS) {
       throw new Error(`SESSION_MAX_AGE_SECONDS must be between 1 and ${MAX_SESSION_MAX_AGE_SECONDS}`);
     }
@@ -169,15 +172,18 @@ export class SessionTokens {
     const left = end - now;
     if (left <= 0) throw new SessionTokenError('The session is too old to renew. Sign in again.', true);
     const access = this.issue(session.publicKey, Math.min(this.defaultTtlSeconds, left), session);
-    const refreshToken = this.sign({
-      typ: REFRESH_TYPE,
-      sub: session.publicKey,
-      iat: now,
-      exp: end,
-      auth_time: session.authTime,
-      sid: session.sid,
-      jti: newId(),
-    });
+    const refreshToken = this.sign(
+      {
+        typ: REFRESH_TYPE,
+        sub: session.publicKey,
+        iat: now,
+        exp: end,
+        auth_time: session.authTime,
+        sid: session.sid,
+        jti: newId(),
+      },
+      this.refreshKey,
+    );
     return { ...access, refreshToken, refreshExpiresIn: left };
   }
 
@@ -196,7 +202,7 @@ export class SessionTokens {
 
   /** Check a refresh token (signature, expiry, type, claims). Throws `SessionTokenError`. */
   readRefresh(token: string): RefreshClaims {
-    const payload = this.decode(token);
+    const payload = this.decode(token, false, this.refreshKey);
     if (payload.typ !== REFRESH_TYPE) throw new SessionTokenError('Not a refresh token');
     const { sub, sid, jti, auth_time: authTime, exp } = payload;
     if (typeof sub !== 'string' || !sub) throw new SessionTokenError('Token missing sub claim');
@@ -212,23 +218,26 @@ export class SessionTokens {
    * revokes it. Null for anything else.
    */
   sessionIdOf(token: string): string | null {
-    try {
-      const sid = this.decode(token, true).sid;
-      return typeof sid === 'string' && HEX_ID.test(sid) ? sid : null;
-    } catch {
-      return null;
+    for (const key of [this.secret, this.refreshKey]) {
+      try {
+        const sid = this.decode(token, true, key).sid;
+        return typeof sid === 'string' && HEX_ID.test(sid) ? sid : null;
+      } catch {
+        // Not signed with this key: try the other one.
+      }
     }
+    return null;
   }
 
-  private sign(claims: Record<string, unknown>): string {
+  private sign(claims: Record<string, unknown>, key: string | Buffer = this.secret): string {
     const header = b64url(JSON.stringify({ alg: 'HS256', typ: 'JWT' }));
     const payload = b64url(JSON.stringify(claims));
-    const signature = b64url(createHmac('sha256', this.secret).update(`${header}.${payload}`).digest());
+    const signature = b64url(createHmac('sha256', key).update(`${header}.${payload}`).digest());
     return `${header}.${payload}.${signature}`;
   }
 
   /** The checked payload: signature, algorithm and time claims (all but the expiry with `allowExpired`). */
-  private decode(token: string, allowExpired = false): Record<string, unknown> {
+  private decode(token: string, allowExpired = false, key: string | Buffer = this.secret): Record<string, unknown> {
     const parts = token.split('.');
     if (parts.length !== 3) throw new SessionTokenError('Not enough segments');
     const [headerB64, payloadB64, signatureB64] = parts as [string, string, string];
@@ -243,7 +252,7 @@ export class SessionTokens {
       throw new SessionTokenError('The specified alg value is not allowed');
     }
 
-    const expected = createHmac('sha256', this.secret).update(`${headerB64}.${payloadB64}`).digest();
+    const expected = createHmac('sha256', key).update(`${headerB64}.${payloadB64}`).digest();
     const given = fromB64url(signatureB64);
     if (given.length !== expected.length || !timingSafeEqual(given, expected)) {
       throw new SessionTokenError('Signature verification failed');

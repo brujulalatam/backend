@@ -116,57 +116,54 @@ describe('known weak secret guard', () => {
   });
 });
 
-describe('renewal', () => {
+describe('sessions and refresh tokens', () => {
   const payload = (token: string) => JSON.parse(Buffer.from(token.split('.')[1] as string, 'base64url').toString('utf8'));
   const at = (iso: string) => Math.floor(Date.parse(iso) / 1000);
 
-  it('renews for the same wallet, keeps the sign-in time and says until when', () => {
+  it('starts a session: an access token and a refresh token that share its id', () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-12-21T10:00:00Z'));
     const tokens = SessionTokens.fromEnv(STABLE_ENV);
-    const first = tokens.issue(PUBKEY).token;
-    expect(payload(first).auth_time).toBe(at('2026-12-21T10:00:00Z'));
-    expect(payload(first).renew_until).toBe(at('2026-12-28T10:00:00Z'));
-
-    vi.setSystemTime(new Date('2026-12-21T10:50:00Z'));
-    const renewal = tokens.renewal(first);
-    expect(renewal).toEqual({ publicKey: PUBKEY, jti: payload(first).jti, authTime: at('2026-12-21T10:00:00Z'), ttlSeconds: 3600 });
-    const next = tokens.issue(renewal.publicKey, renewal.ttlSeconds, renewal.authTime).token;
-    expect(tokens.verify(next)).toBe(PUBKEY);
-    expect(payload(next).auth_time).toBe(renewal.authTime);
-    expect(payload(next).renew_until).toBe(at('2026-12-28T10:00:00Z'));
+    const session = tokens.startSession(PUBKEY);
+    expect(session.expiresIn).toBe(3600);
+    expect(session.refreshExpiresIn).toBe(7 * 24 * 3600);
+    expect(tokens.verify(session.token)).toBe(PUBKEY);
+    const claims = tokens.readRefresh(session.refreshToken);
+    expect(claims).toMatchObject({ publicKey: PUBKEY, authTime: at('2026-12-21T10:00:00Z'), exp: at('2026-12-28T10:00:00Z') });
+    expect(payload(session.token).sid).toBe(claims.sid);
+    expect(tokens.sessionIdOf(session.token)).toBe(claims.sid);
+    expect(tokens.sessionIdOf(session.refreshToken)).toBe(claims.sid);
   });
 
-  it('renews an expired token after a break, never past the maximum age', () => {
+  it('never takes one kind of token for the other', () => {
+    const tokens = SessionTokens.fromEnv(STABLE_ENV);
+    const session = tokens.startSession(PUBKEY);
+    expect(() => tokens.verify(session.refreshToken)).toThrow(/Not an access token/);
+    expect(() => tokens.readRefresh(session.token)).toThrow(/Not a refresh token/);
+  });
+
+  it('continues a session with the same id and sign-in time, never past its maximum age', () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-12-21T10:00:00Z'));
     const tokens = SessionTokens.fromEnv({ ...STABLE_ENV, SESSION_MAX_AGE_SECONDS: '18000' });
-    const first = tokens.issue(PUBKEY).token;
-    vi.setSystemTime(new Date('2026-12-21T14:00:00Z'));
-    expect(() => tokens.verify(first)).toThrow(SessionTokenError);
-    expect(tokens.renewal(first).ttlSeconds).toBe(3600);
+    const first = tokens.readRefresh(tokens.startSession(PUBKEY).refreshToken);
     vi.setSystemTime(new Date('2026-12-21T14:30:00Z'));
-    expect(tokens.renewal(first).ttlSeconds).toBe(1800); // up to 15:00, five hours after the sign-in
+    const next = tokens.continueSession(first);
+    expect(next.expiresIn).toBe(1800); // up to 15:00, five hours after the sign-in
+    const claims = tokens.readRefresh(next.refreshToken);
+    expect(claims).toMatchObject({ sid: first.sid, authTime: first.authTime, exp: at('2026-12-21T15:00:00Z') });
+    expect(claims.jti).not.toBe(first.jti);
     vi.setSystemTime(new Date('2026-12-21T15:00:00Z'));
-    const error = (() => {
-      try {
-        tokens.renewal(first);
-      } catch (caught) {
-        return caught;
-      }
-    })();
-    expect(error).toBeInstanceOf(SessionTokenError);
-    expect((error as SessionTokenError).expired).toBe(true);
+    expect(() => tokens.continueSession(first)).toThrow(SessionTokenError);
+    expect(() => tokens.readRefresh(next.refreshToken)).toThrow(SessionTokenError);
   });
 
-  it('refuses a forged token, and reads the id of a real one only', () => {
+  it('refuses a forged refresh token and reads no session id from it', () => {
     const tokens = SessionTokens.fromEnv(STABLE_ENV);
-    const other = SessionTokens.fromEnv({ SESSION_TOKEN_SECRET: 'b'.repeat(64) }).issue(PUBKEY).token;
-    expect(() => tokens.renewal(other)).toThrow(/Signature verification failed/);
-    expect(tokens.tokenId(other)).toBeNull();
-    expect(tokens.tokenId('a.b.c')).toBeNull();
-    const mine = tokens.issue(PUBKEY).token;
-    expect(tokens.tokenId(mine)).toBe(payload(mine).jti);
+    const other = SessionTokens.fromEnv({ SESSION_TOKEN_SECRET: 'b'.repeat(64) }).startSession(PUBKEY).refreshToken;
+    expect(() => tokens.readRefresh(other)).toThrow(/Signature verification failed/);
+    expect(tokens.sessionIdOf(other)).toBeNull();
+    expect(tokens.sessionIdOf('a.b.c')).toBeNull();
   });
 
   it('refuses a maximum age outside 1 second to 30 days', () => {

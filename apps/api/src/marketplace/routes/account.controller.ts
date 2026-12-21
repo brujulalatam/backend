@@ -15,12 +15,27 @@ import { errorWithType, nowSeconds, pyHead, pyStrip } from '@/marketplace/common
 import { MARKETPLACE_SETTINGS, type MarketplaceSettings } from '@/marketplace/config/settings';
 import { CHALLENGE_TTL_SECONDS } from '@/marketplace/auth/challenges';
 import {
-  RENEWAL_CLAIM_PREFIX,
-  type Renewal,
+  type IssuedSession,
+  REFRESH_CLAIM_PREFIX,
+  type RefreshClaims,
+  REVOKED_SESSION_PREFIX,
   SESSION_TOKENS,
   SessionTokenError,
   type SessionTokens,
 } from '@/marketplace/auth/session-tokens';
+
+/** How long a used refresh token is taken for a concurrent renewal rather than a copy. */
+const REFRESH_REUSE_GRACE_SECONDS = 60;
+
+function sessionBody(session: IssuedSession): Record<string, unknown> {
+  return {
+    token: session.token,
+    expires_in: session.expiresIn,
+    token_type: 'Bearer',
+    refresh_token: session.refreshToken,
+    refresh_expires_in: session.refreshExpiresIn,
+  };
+}
 import { WalletAuthService } from '@/marketplace/auth/wallet-auth.service';
 import { DetailExceptionFilter } from '@/marketplace/http/detail-exception.filter';
 import { HttpError } from '@/marketplace/http/errors';
@@ -174,46 +189,67 @@ export class AccountController {
       await this.walletAuth.validateSignedChallenge(body.publicKey, body.challenge, body.signature, body.signedXdr);
       await this.store.claimNonce(`auth-challenge-2-${body.challenge}`);
     }
-    const { token, expiresIn } = this.tokens.issue(body.publicKey);
-    return { token, expires_in: expiresIn, token_type: 'Bearer' };
+    return sessionBody(this.tokens.startSession(body.publicKey));
   }
 
   /**
-   * Renew a session without a new signature: `Authorization: Bearer <token>` (expired or not) while the
-   * sign-in is younger than `SESSION_MAX_AGE_SECONDS` (7 days by default). The new token keeps the
-   * sign-in time, so renewing never stretches a session past that limit, and each token renews once.
+   * Renew a session without a new signature: `{ refresh_token }` from the sign-in (or the last renewal)
+   * returns a new access token and a new refresh token, while the sign-in is younger than
+   * `SESSION_MAX_AGE_SECONDS` (7 days by default). Access tokens never renew themselves.
+   *
+   * Each refresh token works once. Used again within `REFRESH_REUSE_GRACE_SECONDS` it is two tabs
+   * renewing at the same time: 409, and the session goes on with the tokens the first one got. Used
+   * again later it was copied: the whole session is revoked, the thief's tokens and the owner's alike.
    */
   @Post('auth/refresh')
   @HttpCode(200)
   async refresh(@Req() req: Request): Promise<Record<string, unknown>> {
-    const header = req.header('authorization') ?? '';
-    if (!header.startsWith('Bearer ')) throw new HttpError(401, 'Authentication required. Use Authorization: Bearer <token>.');
-    let renewal: Renewal;
+    const body = (req.body ?? {}) as { refresh_token?: unknown };
+    const presented = typeof body.refresh_token === 'string' ? body.refresh_token.trim() : '';
+    if (!presented) throw new HttpError(401, 'Missing refresh_token.');
+    let claims: RefreshClaims;
     try {
-      renewal = this.tokens.renewal(header.slice(7).trim());
+      claims = this.tokens.readRefresh(presented);
     } catch (error) {
-      if (error instanceof SessionTokenError && error.expired) throw new HttpError(401, 'Session token expired. Sign in again.');
-      throw new HttpError(401, 'Invalid session token.');
+      if (error instanceof SessionTokenError && error.expired) throw new HttpError(401, 'Session expired. Sign in again.');
+      throw new HttpError(401, 'Invalid refresh token.');
     }
-    // Each token is renewed once: a copy used again (or one signed out) is refused, so a stolen token
-    // cannot keep a second session going next to its owner's.
-    if (!(await this.store.claimNonce(`${RENEWAL_CLAIM_PREFIX}${renewal.jti}`))) {
-      throw new HttpError(401, 'This session token was already renewed or signed out. Sign in again.');
+    if (await this.store.nonceSeenAt(`${REVOKED_SESSION_PREFIX}${claims.sid}`)) {
+      throw new HttpError(401, 'This session was signed out. Sign in again.');
     }
-    const { token, expiresIn } = this.tokens.issue(renewal.publicKey, renewal.ttlSeconds, renewal.authTime);
-    return { token, expires_in: expiresIn, token_type: 'Bearer' };
+    if (!(await this.store.claimNonce(`${REFRESH_CLAIM_PREFIX}${claims.jti}`))) {
+      const usedAt = (await this.store.nonceSeenAt(`${REFRESH_CLAIM_PREFIX}${claims.jti}`)) ?? 0;
+      if (Math.floor(Date.now() / 1000) - usedAt <= REFRESH_REUSE_GRACE_SECONDS) {
+        throw new HttpError(409, 'This refresh token was just used by another request.');
+      }
+      await this.store.claimNonce(`${REVOKED_SESSION_PREFIX}${claims.sid}`);
+      throw new HttpError(401, 'This refresh token was already used. Sign in again.');
+    }
+    try {
+      return sessionBody(this.tokens.continueSession(claims));
+    } catch {
+      throw new HttpError(401, 'Session expired. Sign in again.');
+    }
   }
 
   /**
-   * Sign out: the token can no longer be renewed (it still works until it expires, at most
-   * `SESSION_TOKEN_TTL_SECONDS`). Answers 204 for any token, so it says nothing about which are valid.
+   * Sign out: `{ refresh_token }` or `Authorization: Bearer <access token>` (expired or not) revokes the
+   * whole session, so it no longer renews. An access token still works until it expires (at most
+   * `SESSION_TOKEN_TTL_SECONDS`). Answers 204 for anything, so it says nothing about which tokens are valid.
    */
   @Post('auth/logout')
   @HttpCode(204)
   async logout(@Req() req: Request): Promise<void> {
+    const body = (req.body ?? {}) as { refresh_token?: unknown };
     const header = req.header('authorization') ?? '';
-    const jti = header.startsWith('Bearer ') ? this.tokens.tokenId(header.slice(7).trim()) : null;
-    if (jti) await this.store.claimNonce(`${RENEWAL_CLAIM_PREFIX}${jti}`);
+    const presented =
+      typeof body.refresh_token === 'string' && body.refresh_token.trim()
+        ? body.refresh_token.trim()
+        : header.startsWith('Bearer ')
+          ? header.slice(7).trim()
+          : '';
+    const sid = presented ? this.tokens.sessionIdOf(presented) : null;
+    if (sid) await this.store.claimNonce(`${REVOKED_SESSION_PREFIX}${sid}`);
   }
 
   @Get('profile')

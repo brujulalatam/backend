@@ -1,5 +1,5 @@
 import { Keypair } from '@stellar/stellar-sdk';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createMarketplaceApp, type Harness, postJson } from '@test/marketplace/support/app';
 import { signChallengeTx } from '@test/marketplace/auth/helpers';
 
@@ -90,51 +90,78 @@ describe('POST /api/auth/session', () => {
 });
 
 describe('POST /api/auth/refresh', () => {
-  async function signIn(harness: Harness): Promise<string> {
+  type Tokens = { token: string; refresh_token: string; expires_in: number; refresh_expires_in: number };
+  async function signIn(harness: Harness): Promise<Tokens> {
     const kp = Keypair.random();
     const { challenge, signedXdr } = await signChallengeTx(harness, kp);
     const exchange = await harness.request('/api/auth/session', postJson({ publicKey: kp.publicKey(), challenge, signedXdr }));
-    return ((await exchange.json()) as { token: string }).token;
+    return (await exchange.json()) as Tokens;
   }
-  const refresh = (harness: Harness, token?: string) =>
-    harness.request('/api/auth/refresh', { method: 'POST', headers: token ? { authorization: `Bearer ${token}` } : {} });
+  const refresh = (harness: Harness, refreshToken: string) => harness.request('/api/auth/refresh', postJson({ refresh_token: refreshToken }));
+  const authenticates = async (harness: Harness, token: string) =>
+    (await harness.request('/api/result/nonexistent-task/auth', { headers: { authorization: `Bearer ${token}` } })).status === 404;
 
-  it('renews a session token without a new signature', async () => {
+  it('the sign-in returns a refresh token that renews the session without a new signature', async () => {
     h = await createMarketplaceApp({ env: SECRET_ENV });
-    const token = await signIn(h);
-    const resp = await refresh(h, token);
+    const first = await signIn(h);
+    expect(first.refresh_expires_in).toBe(7 * 24 * 3600);
+    const resp = await refresh(h, first.refresh_token);
     expect(resp.status).toBe(200);
-    const body = (await resp.json()) as { token: string; expires_in: number; token_type: string };
-    expect(body.token_type).toBe('Bearer');
-    expect(body.expires_in).toBe(3600);
-    expect(body.token).not.toBe(token);
-
-    // The renewed token authenticates like the first one (404 = auth passed), and renews in turn.
-    const later = await h.request('/api/result/nonexistent-task/auth', { headers: { authorization: `Bearer ${body.token}` } });
-    expect(later.status).toBe(404);
-    expect((await refresh(h, body.token)).status).toBe(200);
+    const next = (await resp.json()) as Tokens & { token_type: string };
+    expect(next.token_type).toBe('Bearer');
+    expect(next.expires_in).toBe(3600);
+    expect(next.refresh_token).not.toBe(first.refresh_token);
+    expect(await authenticates(h, next.token)).toBe(true);
+    expect((await refresh(h, next.refresh_token)).status).toBe(200);
   });
 
-  it('renews each token once: a copy used again is refused', async () => {
+  it('an access token renews nothing, and a refresh token is no access token', async () => {
     h = await createMarketplaceApp({ env: SECRET_ENV });
-    const token = await signIn(h);
-    expect((await refresh(h, token)).status).toBe(200);
-    const again = await refresh(h, token);
-    expect(again.status).toBe(401);
-    expect(((await again.json()) as { detail: string }).detail).toMatch(/already renewed or signed out/);
+    const first = await signIn(h);
+    expect((await refresh(h, first.token)).status).toBe(401);
+    expect(await authenticates(h, first.refresh_token)).toBe(false);
   });
 
-  it('cannot renew a token after sign-out', async () => {
+  it('a refresh token used twice at once answers 409 and the session goes on', async () => {
     h = await createMarketplaceApp({ env: SECRET_ENV });
-    const token = await signIn(h);
-    const out = await h.request('/api/auth/logout', { method: 'POST', headers: { authorization: `Bearer ${token}` } });
-    expect(out.status).toBe(204);
-    expect((await refresh(h, token)).status).toBe(401);
+    const first = await signIn(h);
+    const winner = (await (await refresh(h, first.refresh_token)).json()) as Tokens;
+    expect((await refresh(h, first.refresh_token)).status).toBe(409);
+    expect((await refresh(h, winner.refresh_token)).status).toBe(200);
   });
 
-  it('needs a valid token', async () => {
+  it('a refresh token used again later revokes the whole session', async () => {
     h = await createMarketplaceApp({ env: SECRET_ENV });
-    expect((await refresh(h)).status).toBe(401);
+    const first = await signIn(h);
+    const owner = (await (await refresh(h, first.refresh_token)).json()) as Tokens;
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(Date.now() + 120_000);
+    try {
+      const copy = await refresh(h, first.refresh_token);
+      expect(copy.status).toBe(401);
+      expect((await refresh(h, owner.refresh_token)).status).toBe(401);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('sign-out revokes the session, from either token', async () => {
+    h = await createMarketplaceApp({ env: SECRET_ENV });
+    for (const pick of ['refresh', 'access'] as const) {
+      const session = await signIn(h);
+      const out =
+        pick === 'refresh'
+          ? await h.request('/api/auth/logout', postJson({ refresh_token: session.refresh_token }))
+          : await h.request('/api/auth/logout', { method: 'POST', headers: { authorization: `Bearer ${session.token}` } });
+      expect(out.status).toBe(204);
+      expect((await refresh(h, session.refresh_token)).status).toBe(401);
+    }
+    expect((await h.request('/api/auth/logout', postJson({ refresh_token: 'a.b.c' }))).status).toBe(204);
+  });
+
+  it('needs a valid refresh token', async () => {
+    h = await createMarketplaceApp({ env: SECRET_ENV });
+    expect((await h.request('/api/auth/refresh', postJson({}))).status).toBe(401);
     expect((await refresh(h, 'a.b.c')).status).toBe(401);
   });
 });

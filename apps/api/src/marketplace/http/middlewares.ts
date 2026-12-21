@@ -18,6 +18,9 @@ export const PUBLIC_PATHS = new Set([
   '/api/auth/challenge',
   '/api/auth/challenge-tx',
   '/api/auth/session',
+  // Both read a refresh token from the body (logout also a Bearer) and check it themselves.
+  '/api/auth/refresh',
+  '/api/auth/logout',
   '/api/auth/sep53-challenge',
   '/api/registry',
   // The public escrow view: what it returns is readable from the contract's

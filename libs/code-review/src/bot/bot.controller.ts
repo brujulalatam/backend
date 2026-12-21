@@ -46,6 +46,11 @@ const FixSchema = z
     owner: text(100),
     repo: text(100),
     status: z.enum(['queued', 'running', 'done', 'failed']),
+    pull: z.object({ number: z.number().int().min(1), url: z.string().url().max(500), branch: text(255) }).nullable().default(null),
+    outcomes: z
+      .array(z.object({ findingId: text(100), status: z.enum(['fixed', 'human', 'not-a-problem', 'failed']), note: z.string().max(2000) }))
+      .max(1000)
+      .default([]),
   })
   .passthrough();
 const SaveFixSchema = z.object({ fix: FixSchema });

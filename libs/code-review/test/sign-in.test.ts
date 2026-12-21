@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { CodeReviewAuthController, OAUTH_COOKIE } from '@/api/auth.controller';
 import { deriveSessionKeys, hashToken, randomToken, seal, unseal } from '@/auth/crypto';
+import type { AccessStore } from '@/access/access.store';
 import type { RedeemOutcome, SessionsStore } from '@/auth/sessions.store';
 import type { WebGitHub } from '@/github/web-github';
 import { type ApiResponse, clientIp } from '@/http';
@@ -30,6 +31,7 @@ class FakeResponse {
 function setup(outcome: RedeemOutcome = { status: 'unknown' }) {
   const created: Array<{ nonceHash: string }> = [];
   const redeemed: Array<{ ticket: string; nonce: string }> = [];
+  const registered: string[] = [];
   const github: WebGitHub = {
     authorizeUrl: (state) => `https://github.com/login/oauth/authorize?state=${state}`,
     exchangeCode: async () => ({ token: 'ghu_x', expiresIn: 28_800 }),
@@ -42,7 +44,8 @@ function setup(outcome: RedeemOutcome = { status: 'unknown' }) {
     create: async (_user: WebUser, _token: string, _ttl: number, _keys: unknown, nonceHash: string) => (created.push({ nonceHash }), 'ticket-1'),
     redeem: async (ticket: string, nonce: string) => (redeemed.push({ ticket, nonce }), outcome),
   } as unknown as SessionsStore;
-  return { controller: new CodeReviewAuthController(config, github, sessions), created, redeemed };
+  const access = { register: async (person: WebUser) => void registered.push(person.login) } as unknown as AccessStore;
+  return { controller: new CodeReviewAuthController(config, github, sessions, access), created, redeemed, registered };
 }
 
 const asResponse = (response: FakeResponse) => response as unknown as ApiResponse;
@@ -72,7 +75,7 @@ describe('sign-in nonce (login CSRF)', () => {
   });
 
   it('stores the nonce hash with the ticket', async () => {
-    const { controller, created } = setup();
+    const { controller, created, registered } = setup();
     const nonce = randomToken(32);
     const start = new FakeResponse();
     controller.start('/code-review', nonce, fakeRequest(), asResponse(start));
@@ -80,6 +83,7 @@ describe('sign-in nonce (login CSRF)', () => {
     const callback = new FakeResponse();
     await controller.callback('code-1', state, fakeRequest({ cookie: `${OAUTH_COOKIE}=${start.cookie()}` }), asResponse(callback));
     expect(created).toEqual([{ nonceHash: hashToken(nonce) }]);
+    expect(registered).toEqual(['ana']);
     const target = new URL(callback.redirected!.url);
     expect(target.pathname).toBe('/code-review/auth/complete');
     expect(target.searchParams.get('ticket')).toBe('ticket-1');

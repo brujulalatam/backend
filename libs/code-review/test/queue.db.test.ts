@@ -1,8 +1,10 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { AccessStore } from '@/access/access.store';
 import { INTERRUPTED_MESSAGE, QueueService, backoffSeconds } from '@/queue/queue.service';
 import { ReportsStore } from '@/reports/reports.store';
 import { DeliveriesStore } from '@/webhooks/deliveries.store';
 import { TEST_DATABASE_URL, type TestDatabase, testDatabase } from '@test/db';
+import { testConfig } from '@test/helpers';
 
 describe.skipIf(!TEST_DATABASE_URL)('job queue (Postgres)', () => {
   let db: TestDatabase;
@@ -11,6 +13,7 @@ describe.skipIf(!TEST_DATABASE_URL)('job queue (Postgres)', () => {
   beforeAll(async () => {
     db = await testDatabase();
     queue = new QueueService(db.pool);
+    await db.pool.query(`INSERT INTO code_review_installations (installation_id, account_login, trusted) VALUES (42, 'acme', true)`);
   });
   afterAll(async () => db?.close());
   beforeEach(async () => {
@@ -148,7 +151,7 @@ describe.skipIf(!TEST_DATABASE_URL)('job queue (Postgres)', () => {
   });
 
   it('stores each GitHub delivery once', async () => {
-    const deliveries = new DeliveriesStore(db.pool, queue);
+    const deliveries = new DeliveriesStore(db.pool, queue, new AccessStore(db.pool, testConfig()));
     const delivery = { id: 'abc-1', event: 'pull_request', payload: { action: 'opened', repository: { full_name: 'Acme/App' }, installation: { id: 42 } } };
     const first = await deliveries.receive(delivery);
     expect(first.status).toBe('queued');
@@ -162,8 +165,8 @@ describe.skipIf(!TEST_DATABASE_URL)('job queue (Postgres)', () => {
   });
 
   it('stores a delivery once when GitHub resends it concurrently', async () => {
-    const deliveries = new DeliveriesStore(db.pool, queue);
-    const delivery = { id: 'race-1', event: 'pull_request', payload: { action: 'synchronize', repository: { full_name: 'acme/app' } } };
+    const deliveries = new DeliveriesStore(db.pool, queue, new AccessStore(db.pool, testConfig()));
+    const delivery = { id: 'race-1', event: 'pull_request', payload: { action: 'synchronize', repository: { full_name: 'acme/app' }, installation: { id: 42 } } };
     const outcomes = await Promise.all([deliveries.receive(delivery), deliveries.receive(delivery), deliveries.receive(delivery)]);
     expect(outcomes.filter((outcome) => outcome.status === 'queued')).toHaveLength(1);
     expect((await db.pool.query('SELECT 1 FROM code_review_jobs')).rowCount).toBe(1);

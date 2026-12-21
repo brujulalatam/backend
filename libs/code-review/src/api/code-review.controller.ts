@@ -1,5 +1,6 @@
 import { Body, Controller, Get, Headers, HttpCode, Param, Post, Req, UseGuards } from '@nestjs/common';
 import { z } from 'zod';
+import { AccessGuard } from '@/access/access.guard';
 import { AnchorService } from '@/api/anchor.service';
 import { RepositoriesService } from '@/api/repositories.service';
 import { SessionGuard } from '@/auth/session.guard';
@@ -9,7 +10,7 @@ import type { ApiRequest } from '@/http';
 import { FixesStore } from '@/reports/fixes.store';
 import { REPORT_ID } from '@/reports/report';
 import { ReportsStore } from '@/reports/reports.store';
-import type { AnchorCheck, Language, ProjectReport, ProjectStatus, ReportFix, RepositoryView, WebRepo, WebUser } from '@/types';
+import type { AnchorCheck, Language, ProjectReport, ProjectStatus, ReportFix, RepositoryView, WebRepo } from '@/types';
 import { parse } from '@/validation';
 
 const OWNER = /^[A-Za-z0-9-]{1,39}$/;
@@ -54,7 +55,7 @@ export function languageFromHeader(header: string | undefined): Language {
 
 /** `/v1/code-review/*`: the dashboard's code review data (Contract B in docs/ARCHITECTURE.md). */
 @Controller('v1/code-review')
-@UseGuards(SessionGuard)
+@UseGuards(SessionGuard, AccessGuard)
 export class CodeReviewController {
   constructor(
     private readonly repositories: RepositoriesService,
@@ -62,11 +63,6 @@ export class CodeReviewController {
     private readonly anchors: AnchorService,
     private readonly fixes: FixesStore,
   ) {}
-
-  @Get('me')
-  me(@Req() request: ApiRequest): { user: WebUser } {
-    return { user: session(request).user };
-  }
 
   @Get('repos')
   repos(@Req() request: ApiRequest): Promise<{ repos: WebRepo[]; appSlug: string; installUrl: string }> {

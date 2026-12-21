@@ -106,7 +106,11 @@ The full shapes are in `docs/bot-api.md`, appendix "Contract B shapes".
 
 Data:
 
-- `GET /v1/code-review/me` → `{ "user": WebUser }` (401 when the session is missing or expired)
+- `GET /v1/code-review/me` → `{ "user": WebUser, "access": { "status", "admin", "pending" } }` (401 when the session
+  is missing or expired)
+- `GET /v1/code-review/access`, `POST /v1/code-review/access/:userId` `{ "status": "approved" | "blocked" }` → the
+  waitlist, for admins (`CODE_REVIEW_ADMIN_IDS`). Until an admin approves someone, the routes below answer 403
+  `not-approved` and webhooks of their installations queue nothing.
 - `GET /v1/code-review/repos` → `{ "repos": WebRepo[], "appSlug": string, "installUrl": string }`
 - `GET /v1/code-review/repos/:owner/:repo` → `RepositoryView` (repo, open pull requests with Lyzard's status,
   reports, branches, whether the user can write)

@@ -1,5 +1,6 @@
 import { Body, Controller, Get, HttpCode, Param, Post, Put, Query, Req, Res, UseGuards } from '@nestjs/common';
 import { z } from 'zod';
+import { AccessStore } from '@/access/access.store';
 import { BotAuthGuard } from '@/bot/bot-auth.guard';
 import { StateStore } from '@/bot/state.store';
 import { ApiError, notFound } from '@/errors';
@@ -109,7 +110,14 @@ export class BotController {
     private readonly reports: ReportsStore,
     private readonly fixes: FixesStore,
     private readonly state: StateStore,
+    private readonly access: AccessStore,
   ) {}
+
+  /** The installations Lyzard works for; the bot's sweeps skip every other one. */
+  @Get('installations')
+  async installations(): Promise<{ enabled: number[] }> {
+    return { enabled: await this.access.enabledInstallations() };
+  }
 
   /** 200 `{ job }`, or 204 when nothing was due within `waitMs` (at most 25 s). */
   @Post('jobs/next')

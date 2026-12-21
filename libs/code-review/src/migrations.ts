@@ -155,5 +155,38 @@ export const codeReviewMigrations: MigrationSet = {
         CREATE INDEX IF NOT EXISTS code_review_fixes_report ON code_review_fixes (report_id, id DESC);
       `,
     },
+    {
+      // The waitlist (src/access). Until now the GitHub App was private to the organization, so whoever
+      // has a session and every installation seen so far belong to the team and keep working.
+      name: '0004_access',
+      sql: `
+        CREATE TABLE IF NOT EXISTS code_review_access (
+          user_id BIGINT PRIMARY KEY,
+          login TEXT NOT NULL,
+          name TEXT,
+          avatar_url TEXT NOT NULL DEFAULT '',
+          status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'approved', 'blocked')),
+          requested_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+          decided_at TIMESTAMPTZ,
+          decided_by TEXT
+        );
+        CREATE TABLE IF NOT EXISTS code_review_installations (
+          installation_id BIGINT PRIMARY KEY,
+          account_id BIGINT,
+          account_login TEXT NOT NULL,
+          installed_by BIGINT,
+          trusted BOOLEAN NOT NULL DEFAULT false,
+          created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+        );
+        INSERT INTO code_review_access (user_id, login, name, avatar_url, status, decided_at)
+          SELECT DISTINCT ON (user_id) user_id, login, user_json->>'name', COALESCE(user_json->>'avatarUrl', ''), 'approved', now()
+          FROM code_review_sessions ORDER BY user_id, created_at DESC
+          ON CONFLICT DO NOTHING;
+        INSERT INTO code_review_installations (installation_id, account_login, trusted)
+          SELECT installation_id, COALESCE(max(split_part(repository, '/', 1)), ''), true
+          FROM code_review_deliveries WHERE installation_id IS NOT NULL GROUP BY installation_id
+          ON CONFLICT DO NOTHING;
+      `,
+    },
   ],
 };

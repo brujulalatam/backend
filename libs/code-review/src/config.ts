@@ -10,6 +10,8 @@ export interface CodeReviewConfig {
   appSlug: string | null;
   /** `CODE_REVIEW_SESSION_SECRET`: encrypts GitHub tokens at rest and seals the OAuth state cookie. */
   sessionSecret: string | null;
+  /** `CODE_REVIEW_ADMIN_IDS`: numeric GitHub user ids, comma separated, of who approves the waitlist. */
+  adminIds: number[];
   /** `DASHBOARD_URL`: where sign-in redirects to. */
   dashboardUrl: string;
   /** `API_PUBLIC_URL`: this API's public origin, for the OAuth callback URL and secure cookies. */
@@ -42,6 +44,10 @@ export function loadCodeReviewConfig(env: NodeJS.ProcessEnv = process.env): Code
     oauth: clientId && clientSecret ? { clientId, clientSecret } : null,
     appSlug: text(env.GITHUB_APP_SLUG),
     sessionSecret: text(env.CODE_REVIEW_SESSION_SECRET),
+    adminIds: (env.CODE_REVIEW_ADMIN_IDS ?? '')
+      .split(',')
+      .map((id) => Number(id.trim()))
+      .filter((id) => Number.isSafeInteger(id) && id > 0),
     dashboardUrl: origin(text(env.DASHBOARD_URL), 'http://localhost:3002'),
     publicUrl: origin(text(env.API_PUBLIC_URL), 'http://localhost:5050'),
     ledger: contractId && rpcUrl ? { network, rpcUrl, contractId } : null,
@@ -55,5 +61,6 @@ export function missingSettings(config: CodeReviewConfig): string[] {
   if (!config.botApiKey) missing.push('BOT_API_KEY (bot API)');
   if (!config.oauth) missing.push('GITHUB_CLIENT_ID/GITHUB_CLIENT_SECRET (sign-in)');
   if (!config.sessionSecret) missing.push('CODE_REVIEW_SESSION_SECRET (sign-in)');
+  if (config.adminIds.length === 0) missing.push('CODE_REVIEW_ADMIN_IDS (nobody can approve the waitlist)');
   return missing;
 }

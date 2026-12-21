@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Deploy tool-registry-v2 and usdc-escrow-v2 to Stellar testnet as a bound pair.
+// Deploy tool-registry-v2 and usdc-escrow-v2 to Stellar (testnet, or mainnet on request) as a bound pair.
 //
 // The registry trusts exactly one escrow for reputation writes and the escrow reads agents from exactly one
 // registry. Both are fixed in their constructors, so the escrow's address is computed first (deployer + salt),
@@ -8,9 +8,14 @@
 // Usage (from contracts/):
 //   node scripts/deploy.mjs --source <stellar identity> --token <USDC SAC id> \
 //     --refuse <G...,G...> [--out deployments/testnet.json]
+//   node scripts/deploy.mjs --network mainnet --rpc-url <mainnet Soroban RPC> --unaudited yes \
+//     --source <stellar identity> --token <USDC SAC id> --refuse <G...,G...>   # writes deployments/mainnet.json
+//   ... --only registry    # the registry alone, bound to the escrow's reserved address (deployer + salt), so the
+//                          # escrow can be deployed later with that salt and no new registry
 //
 // The wasm files must already be built by `scripts/build-wasm.sh` (the reproducible Linux build) and
-// match contracts/wasm-hashes.json. Mainnet is refused: it waits for an external audit.
+// match contracts/wasm-hashes.json. The contracts have not had an external audit yet, so mainnet needs
+// `--unaudited yes` to say that out loud; the stellar CLI's mainnet profile has no RPC, hence `--rpc-url`.
 
 import { execFileSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
@@ -25,15 +30,21 @@ const WASM = {
 };
 
 function parseArgs(argv) {
-  const args = { network: 'testnet', out: 'deployments/testnet.json', refuse: '' };
+  const args = { network: 'testnet', refuse: '' };
   for (let i = 0; i < argv.length; i += 2) {
     const key = argv[i]?.replace(/^--/, '');
     const value = argv[i + 1];
     if (!key || value === undefined) throw new Error(`Missing value for ${argv[i]}`);
     args[key] = value;
   }
+  args.out ??= `deployments/${args.network}.json`;
   return args;
 }
+
+const PASSPHRASE = {
+  testnet: 'Test SDF Network ; September 2015',
+  mainnet: 'Public Global Stellar Network ; September 2015',
+};
 
 /** Run the stellar CLI and return its trimmed stdout; the CLI's own log goes to stderr. */
 function stellar(args) {
@@ -50,11 +61,21 @@ function sha256(path) {
 
 function main() {
   const args = parseArgs(process.argv.slice(2));
-  if (args.network !== 'testnet') {
-    throw new Error('Only testnet deployments are allowed. Mainnet waits for an external audit of the contracts.');
+  if (args.network !== 'testnet' && args.network !== 'mainnet') {
+    throw new Error('--network must be testnet or mainnet');
   }
+  if (args.network === 'mainnet') {
+    if (args.unaudited !== 'yes') {
+      throw new Error('The contracts have not been audited. Deploying them to mainnet needs --unaudited yes.');
+    }
+    if (!/^https:\/\//.test(args['rpc-url'] ?? '')) throw new Error('Mainnet needs --rpc-url https://<Soroban RPC>');
+  }
+  if (args.only !== undefined && args.only !== 'registry') throw new Error('--only takes registry');
+  const registryOnly = args.only === 'registry';
   if (!args.source) throw new Error('--source <stellar identity> is required');
-  if (!/^C[A-Z2-7]{55}$/.test(args.token ?? '')) throw new Error('--token must be the USDC Stellar Asset Contract id');
+  if (!registryOnly && !/^C[A-Z2-7]{55}$/.test(args.token ?? '')) {
+    throw new Error('--token must be the USDC Stellar Asset Contract id');
+  }
   const refused = args.refuse.split(',').map((s) => s.trim()).filter(Boolean);
   for (const address of refused) {
     if (!/^[GC][A-Z2-7]{55}$/.test(address)) throw new Error(`--refuse: ${address} is not a Stellar address`);
@@ -69,26 +90,54 @@ function main() {
     }
   }
 
-  const net = ['--network', args.network];
+  const net = args['rpc-url']
+    ? ['--rpc-url', args['rpc-url'], '--network-passphrase', PASSPHRASE[args.network]]
+    : ['--network', args.network];
   const src = ['--source', args.source];
   const deployer = stellar(['keys', 'address', args.source]);
   console.log(`Deployer: ${deployer}`);
 
   const uploadedRegistry = stellar(['contract', 'upload', '--wasm', WASM.registry, ...src, ...net]);
-  const uploadedEscrow = stellar(['contract', 'upload', '--wasm', WASM.escrow, ...src, ...net]);
-  if (uploadedRegistry !== hashes.registry || uploadedEscrow !== hashes.escrow) {
-    throw new Error(`Uploaded hashes ${uploadedRegistry} / ${uploadedEscrow} differ from the local build`);
+  if (uploadedRegistry !== hashes.registry) {
+    throw new Error(`Uploaded registry hash ${uploadedRegistry} differs from the local build`);
   }
-  console.log(`Uploaded wasm: registry ${uploadedRegistry}, escrow ${uploadedEscrow}`);
+  console.log(`Uploaded the registry wasm: ${uploadedRegistry}`);
+  if (!registryOnly) {
+    const uploadedEscrow = stellar(['contract', 'upload', '--wasm', WASM.escrow, ...src, ...net]);
+    if (uploadedEscrow !== hashes.escrow) {
+      throw new Error(`Uploaded escrow hash ${uploadedEscrow} differs from the local build`);
+    }
+    console.log(`Uploaded the escrow wasm: ${uploadedEscrow}`);
+  }
 
   const salt = randomBytes(32).toString('hex');
   const escrowId = stellar(['contract', 'id', 'wasm', '--salt', salt, ...src, ...net]);
-  console.log(`Escrow will live at ${escrowId}`);
+  console.log(`Escrow ${registryOnly ? 'address reserved' : 'will live'} at ${escrowId}`);
 
   const registryId = stellar([
     'contract', 'deploy', '--wasm-hash', hashes.registry, ...src, ...net, '--', '--escrow', escrowId,
   ]);
   console.log(`Registry deployed: ${registryId}`);
+
+  const invoke = (id, fn) =>
+    stellar(['contract', 'invoke', '--id', id, ...src, ...net, '--send', 'no', '--', fn]).replace(/"/g, '');
+  if (invoke(registryId, 'escrow') !== escrowId) throw new Error('The registry is not bound to the escrow address');
+
+  if (registryOnly) {
+    writeRecord(args, {
+      network: args.network,
+      deployed_at: new Date().toISOString(),
+      deployer,
+      tool_registry_v2: { contract_id: registryId, wasm_hash: hashes.registry },
+      usdc_escrow_v2: {
+        deployed: false,
+        reserved_contract_id: escrowId,
+        salt,
+        note: `Deploy it later from ${deployer} with this salt; the registry already trusts this address.`,
+      },
+    });
+    return;
+  }
 
   const deployedEscrow = stellar([
     'contract', 'deploy', '--wasm-hash', hashes.escrow, '--salt', salt, ...src, ...net, '--',
@@ -98,8 +147,6 @@ function main() {
   console.log(`Escrow deployed: ${deployedEscrow}`);
 
   // Read the binding back from the chain.
-  const invoke = (id, fn) =>
-    stellar(['contract', 'invoke', '--id', id, ...src, ...net, '--send', 'no', '--', fn]).replace(/"/g, '');
   const registryEscrow = invoke(registryId, 'escrow');
   const escrowRegistry = invoke(escrowId, 'registry');
   const escrowToken = invoke(escrowId, 'token');
@@ -107,7 +154,7 @@ function main() {
     throw new Error(`Binding check failed: ${registryEscrow} ${escrowRegistry} ${escrowToken}`);
   }
 
-  const record = {
+  writeRecord(args, {
     network: args.network,
     deployed_at: new Date().toISOString(),
     deployer,
@@ -115,7 +162,10 @@ function main() {
     refused_arbiters: refused,
     tool_registry_v2: { contract_id: registryId, wasm_hash: hashes.registry },
     usdc_escrow_v2: { contract_id: escrowId, wasm_hash: hashes.escrow, salt },
-  };
+  });
+}
+
+function writeRecord(args, record) {
   const outPath = join(root, args.out);
   mkdirSync(dirname(outPath), { recursive: true });
   writeFileSync(outPath, `${JSON.stringify(record, null, 2)}\n`);

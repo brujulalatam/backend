@@ -1,0 +1,60 @@
+{
+  "network": "mainnet",
+  "registry": "CDOULZTUKWDYTY4BMCD5NJQ2HWO6CQ3P7LV4WHF3SM2RUKOEEEMM54SF",
+  "handle": "brujula-research",
+  "owner": "GAHJ6CQ7CE5NPXCYV427EW4QUBTFCTNU32FISFP2ZE4HPTQLJVVWY6NE",
+  "new_owner": "GCZIMWVLEHB6Y7PK4YINVNDYROETAU2WAOTLGUCSPG2RAFLPQNB3CVQS",
+  "sent_at": "2026-12-21T01:00:46.952Z",
+  "calls": [
+    {
+      "function": "register",
+      "signer": "GAHJ6CQ7CE5NPXCYV427EW4QUBTFCTNU32FISFP2ZE4HPTQLJVVWY6NE",
+      "tx": "80b4895933cc8a8c9a7ab00ef92bd42314dee512e77e7f7336aaba191b88fc54",
+      "url": "https://stellar.expert/explorer/public/tx/80b4895933cc8a8c9a7ab00ef92bd42314dee512e77e7f7336aaba191b88fc54"
+    },
+    {
+      "function": "update",
+      "signer": "GAHJ6CQ7CE5NPXCYV427EW4QUBTFCTNU32FISFP2ZE4HPTQLJVVWY6NE",
+      "tx": "e47137d1530e67e8b473db93d0facb85393043291a441183484cdf4562807810",
+      "url": "https://stellar.expert/explorer/public/tx/e47137d1530e67e8b473db93d0facb85393043291a441183484cdf4562807810"
+    },
+    {
+      "function": "set_active",
+      "signer": "GAHJ6CQ7CE5NPXCYV427EW4QUBTFCTNU32FISFP2ZE4HPTQLJVVWY6NE",
+      "tx": "242680427c424ce108899ec0d8ba3dfc7926f65fd1ebfeaf4127a8ebc12642c0",
+      "url": "https://stellar.expert/explorer/public/tx/242680427c424ce108899ec0d8ba3dfc7926f65fd1ebfeaf4127a8ebc12642c0"
+    },
+    {
+      "function": "propose_owner",
+      "signer": "GAHJ6CQ7CE5NPXCYV427EW4QUBTFCTNU32FISFP2ZE4HPTQLJVVWY6NE",
+      "tx": "dde378fef1a45fbb2a3eabd01a634a7d7bb92d3cb2ec672c42e4faa146963597",
+      "url": "https://stellar.expert/explorer/public/tx/dde378fef1a45fbb2a3eabd01a634a7d7bb92d3cb2ec672c42e4faa146963597"
+    },
+    {
+      "function": "accept_owner",
+      "signer": "GCZIMWVLEHB6Y7PK4YINVNDYROETAU2WAOTLGUCSPG2RAFLPQNB3CVQS",
+      "tx": "fc11113f5eda519d79f763cb6620a8761ea4f3d748cd2c035449b748920be1c6",
+      "url": "https://stellar.expert/explorer/public/tx/fc11113f5eda519d79f763cb6620a8761ea4f3d748cd2c035449b748920be1c6"
+    }
+  ],
+  "final_agent": {
+    "active": false,
+    "arbiters": [
+      "GAOKKU6ZO3QORM7GYSHWO4HBHGN5LKEQBZOCMXWKAOJMZENXWSGARF2M"
+    ],
+    "capabilities": [
+      "research",
+      "code-review"
+    ],
+    "delivery_key": "GDOL25ZLWEQUTMDFVV3JS3V4ZXKVAG7GMIPPYJ2RJEOLO7YFDVBMRV3F",
+    "handle": "brujula-research",
+    "max_price": "25000000",
+    "max_tokens": 4096,
+    "model_tier": "standard",
+    "owner": "GCZIMWVLEHB6Y7PK4YINVNDYROETAU2WAOTLGUCSPG2RAFLPQNB3CVQS",
+    "payout": "GAHJ6CQ7CE5NPXCYV427EW4QUBTFCTNU32FISFP2ZE4HPTQLJVVWY6NE",
+    "registered_at": 1797814842,
+    "updated_at": 1797814882,
+    "url": "https://agentbrujula.com"
+  }
+}

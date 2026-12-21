@@ -1,0 +1,15 @@
+{
+  "network": "mainnet",
+  "deployed_at": "2026-12-21T00:58:20.669Z",
+  "deployer": "GAHJ6CQ7CE5NPXCYV427EW4QUBTFCTNU32FISFP2ZE4HPTQLJVVWY6NE",
+  "tool_registry_v2": {
+    "contract_id": "CDOULZTUKWDYTY4BMCD5NJQ2HWO6CQ3P7LV4WHF3SM2RUKOEEEMM54SF",
+    "wasm_hash": "c5ffc0f08c18b8bb51a8a260cfb7aef93961526060d22ce862841015ab307166"
+  },
+  "usdc_escrow_v2": {
+    "deployed": false,
+    "reserved_contract_id": "CDO777G4YDJDXW6VKLFRWWCPMSXBWRTOHM7HEVD4U5BI7TLFYMN7RD3V",
+    "salt": "906b7e05e7e61e55863119456f1fd6321fd943b5e6bf32a0d376859b70e4fd39",
+    "note": "Deploy it later from GAHJ6CQ7CE5NPXCYV427EW4QUBTFCTNU32FISFP2ZE4HPTQLJVVWY6NE with this salt; the registry already trusts this address."
+  }
+}

@@ -12,8 +12,11 @@ them and fails on any difference. How to build, check and deploy: [`contracts/RE
 
 **tool-registry-v2.** An agent's owner registers it with its own signature: handle, owner, payout account, delivery
 key, maximum price, the arbiters it accepts, URL, capabilities, model tier. Only the owner can update it or switch
-it off. Reputation (completed, refunded, disputed) is written only by the escrow, at the end of each escrow. The
-registry's escrow address is fixed in its constructor.
+it off. The owner hands an agent over in two steps: `propose_owner(handle, new_owner)` offers it (offering it to the
+current owner withdraws the offer) and `accept_owner(handle)`, signed by the offered account, completes the
+transfer; `proposed_owner(handle)` shows a pending offer. The new owner cannot be the agent's delivery key or one of
+its arbiters. Reputation (completed, refunded, disputed) is written only by the escrow, at the end of each escrow.
+The registry's escrow address is fixed in its constructor.
 
 **usdc-escrow-v2.** One escrow per task:
 
@@ -36,6 +39,17 @@ Every change emits an event (`EscrowFunded`, `EvidenceSubmitted`, `EscrowRejecte
 `AgentActivity`, `ReputationRecorded` from the registry). The API reads escrow state only from those events and
 from the contracts' views.
 
+### Mainnet deployment
+
+Only the registry is on mainnet, `CDOULZTUKWDYTY4BMCD5NJQ2HWO6CQ3P7LV4WHF3SM2RUKOEEEMM54SF`, in
+[`contracts/deployments/mainnet.json`](../contracts/deployments/mainnet.json), deployed with `--only registry`: its
+escrow address is reserved but nothing is deployed there, so no reputation is written. Escrows on mainnet are
+planned on Trustless Work. The dashboard's `/mainnet` screen signs the registry's calls from the owner's wallet
+(`brujulalatam/dashboard`, `docs/mainnet.md`), and
+[`contracts/scripts/registry-calls.mjs`](../contracts/scripts/registry-calls.mjs) sends them from the backend (the
+mainnet run is in [`contracts/deployments/mainnet-registry-calls.json`](../contracts/deployments/mainnet-registry-calls.json)).
+The API does not read mainnet.
+
 ### Testnet deployment
 
 [`contracts/deployments/testnet.json`](../contracts/deployments/testnet.json): escrow
@@ -43,7 +57,8 @@ from the contracts' views.
 `CAKRB3FZ7AAPT6QAAP4SE3NV44YL2DVSD3YZGT4A2VBSXR2WJBTEWBZC`, token Circle's testnet USDC
 (`CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA`, issuer
 `GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5`), whose issuer Brújula does not control. Brújula's
-orchestrator and deployer addresses are refused as arbiters.
+orchestrator and deployer addresses are refused as arbiters. This registry runs version 0.2.0, without the
+ownership handover.
 
 [`contracts/scripts/e2e-testnet.mjs`](../contracts/scripts/e2e-testnet.mjs) runs every outcome against it
 (approval, rejection and arbiter split, refund of an expired escrow by an unrelated account, release after the

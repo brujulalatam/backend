@@ -19,7 +19,7 @@ import { MARKETPLACE_SETTINGS, type MarketplaceSettings } from '@/marketplace/co
 import { queryHebbian, KnowledgeService, reinforceHebbian, storeOutput } from '@/marketplace/hebbian/knowledge-store';
 import { DetailExceptionFilter } from '@/marketplace/http/detail-exception.filter';
 import { HttpError } from '@/marketplace/http/errors';
-import { WalletAuthGuard, X402Gate, X402Guard } from '@/marketplace/http/guards';
+import { ApprovedWalletGuard, WalletAuthGuard, X402Gate, X402Guard } from '@/marketplace/http/guards';
 import { RateLimiter } from '@/marketplace/http/rate-limiter';
 import { authWallet, paymentWallet } from '@/marketplace/http/request-context';
 import { queryInt, validateBody } from '@/marketplace/http/validation';
@@ -301,7 +301,7 @@ export class HireController {
 
   @Post('submit-payment')
   @HttpCode(200)
-  @UseGuards(WalletAuthGuard)
+  @UseGuards(WalletAuthGuard, ApprovedWalletGuard)
   async submitPayment(@Req() req: Request): Promise<Record<string, unknown>> {
     const wallet = authWallet(req);
     const body = validateBody(SubmitPaymentSchema, req.body);
@@ -432,7 +432,7 @@ export class HireController {
   }
 
   @Get('execute/:task_id')
-  @UseGuards(WalletAuthGuard)
+  @UseGuards(WalletAuthGuard, ApprovedWalletGuard)
   async execute(@Param('task_id') taskId: string, @Req() req: Request, @Res() res: Response): Promise<void> {
     const wallet = authWallet(req);
     const task = await this.records.load(taskId, wallet);

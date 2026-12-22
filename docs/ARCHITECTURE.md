@@ -58,9 +58,15 @@ contracts as they are today.
 
 One change: the Next.js route `POST /api/pm` (the PM's proxy into mcp-meta, which held the paid mcp-meta key and
 rate-limited per wallet) moves into the API as `POST /api/pm` with the same request and response bodies. It
-requires `Authorization: Bearer <session JWT>` (the same JWT `/api/auth/session` issues), rate-limits per
-wallet (`PM_PLANS_PER_HOUR`, default 12) and adds the mcp-meta key server-side. The dashboard calls it from its
-server with the token from its httpOnly session cookie.
+requires `Authorization: Bearer <code review session token>` (the GitHub sign-in of Contract B, not a wallet) of
+an approved person, rate-limits per person (`PM_PLANS_PER_HOUR`, default 12) and adds the mcp-meta key
+server-side. The dashboard calls it from its server with the token from its httpOnly GitHub session cookie.
+
+Everything that runs an agent is behind the waitlist (`AccessService`, `libs/code-review`). The wallet only pays:
+`POST /api/access/wallet` `{ "wallet_token": <session JWT> }`, with the GitHub session as Bearer, links a wallet to an
+approved person. `submit-payment`, `execute`, `execute-team`, `v2/escrows/build-create`, `v2/escrows/:id/execute` and
+paid x402 calls (`hire`, `hire-team`, `debate`, `execute-a2a`) answer 403 for any other wallet, before charging it.
+Results, evidence and refunds need no approval.
 
 CORS on the API allows `ALLOWED_ORIGINS` (production: `https://app.agentbrujula.com,https://agentbrujula.com`).
 

@@ -156,8 +156,9 @@ export const codeReviewMigrations: MigrationSet = {
       `,
     },
     {
-      // The waitlist (src/access). Until now the GitHub App was private to the organization, so whoever
-      // has a session and every installation seen so far belong to the team and keep working.
+      // The waitlist (src/access). Until now the GitHub App was private to the organization, so every
+      // installation seen so far is the team's and keeps working. People all start on the waitlist, the ones who
+      // had signed in already listed for the admins (CODE_REVIEW_ADMIN_IDS).
       name: '0004_access',
       sql: `
         CREATE TABLE IF NOT EXISTS code_review_access (
@@ -178,8 +179,13 @@ export const codeReviewMigrations: MigrationSet = {
           trusted BOOLEAN NOT NULL DEFAULT false,
           created_at TIMESTAMPTZ NOT NULL DEFAULT now()
         );
-        INSERT INTO code_review_access (user_id, login, name, avatar_url, status, decided_at)
-          SELECT DISTINCT ON (user_id) user_id, login, user_json->>'name', COALESCE(user_json->>'avatarUrl', ''), 'approved', now()
+        CREATE TABLE IF NOT EXISTS code_review_access_wallets (
+          wallet TEXT PRIMARY KEY,
+          user_id BIGINT NOT NULL,
+          linked_at TIMESTAMPTZ NOT NULL DEFAULT now()
+        );
+        INSERT INTO code_review_access (user_id, login, name, avatar_url)
+          SELECT DISTINCT ON (user_id) user_id, login, user_json->>'name', COALESCE(user_json->>'avatarUrl', '')
           FROM code_review_sessions ORDER BY user_id, created_at DESC
           ON CONFLICT DO NOTHING;
         INSERT INTO code_review_installations (installation_id, account_login, trusted)

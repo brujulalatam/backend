@@ -258,6 +258,8 @@ The GitHub App is public, so anyone can install it, but Lyzard only works for pe
   Installations from before the waitlist stay enabled (`trusted`).
 - Deliveries of any other installation answer 202 `{ "status": "not-approved" }` and queue no job, so they cost
   nothing. They are not replayed after an approval: the next event on the pull request is the first one reviewed.
+- Reviews, project reports and fixes asked for from the dashboard need an enabled installation too: 403
+  `installation-not-approved` otherwise, even for an approved person.
 - Whoever installs the App joins the waitlist, even without signing in to the dashboard.
 - `GET /v1/bot/installations` → `{ "enabled": [1, 2] }`. The bot's sweeps skip every other installation.
 - Approving someone queues `sweep.labels`, which gives their repositories the review label.
@@ -383,18 +385,19 @@ The routes are listed in `docs/ARCHITECTURE.md`. These are the details the dashb
     plus `lyzard: PullStatus | null`;
   - `reports`: newest first, at most 30;
   - `maxContextChars`: 1 200 000, the default project budget.
-- **`POST /repos/:owner/:repo/pulls/:number/review`** → 202 `{ status: "queued" }`. Errors are 403 `no-write` and
-  404 `not-found`.
+- **`POST /repos/:owner/:repo/pulls/:number/review`** → 202 `{ status: "queued" }`. Errors are 403 `no-write` or
+  `installation-not-approved` and 404 `not-found`.
 - **`POST /repos/:owner/:repo/projects`** with `{ branch, language?: "en" | "es" }` → 202
   `{ reportId, status: "queued" | "running" }`.
   - `language` defaults to the first `Accept-Language` tag.
   - One project review runs per repository at a time: while one is queued or running, its report is returned
     instead.
-  - Errors are 400 `unknown-branch`, 403 `no-write` and 404 `not-found`.
+  - Errors are 400 `unknown-branch`, 403 `no-write` or `installation-not-approved` and 404 `not-found`.
 - **`GET /repos/:owner/:repo/reports/:id`** → `{ report: ProjectReport, anchor: "verified" | "mismatch" |
   "unrecorded" | null, fixes: ReportFix[] }` (fixes newest first). `null` means the report is unfinished or the ledger could not be read. Checks are cached
   for 5 min.
 - **`POST /repos/:owner/:repo/reports/:id/fixes`** with `{ findingId?: string }` → 202 `{ fix: ReportFix }`.
   - Without `findingId`, every finding of the report that no fix covers yet (see Report fixes).
-  - Errors are 403 `no-write`, 404 `not-found` and `unknown-finding`, 409 `report-not-done` and `nothing-to-fix`.
+  - Errors are 403 `no-write` or `installation-not-approved`, 404 `not-found` and `unknown-finding`,
+    409 `report-not-done` and `nothing-to-fix`.
 - **GitHub failures** other than 401 and 404 answer 502 `github-unavailable`.

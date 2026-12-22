@@ -1,5 +1,6 @@
 import { Controller, Get, type INestApplication, UseFilters, UseGuards } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
+import { AccessService } from '@brujula/code-review';
 import { PG_POOL } from '@brujula/database';
 import { type Keypair, type Transaction, TransactionBuilder } from '@stellar/stellar-sdk';
 import { expect, vi } from 'vitest';
@@ -17,7 +18,7 @@ import { TaskStore } from '@/marketplace/store/task-store';
 import { EscrowPayments } from '@/marketplace/x402/escrow-payments';
 import { Estimates } from '@/marketplace/x402/estimates';
 import { X402Service } from '@/marketplace/x402/x402.service';
-import { BASE_ENV, FakeChain, type Harness } from '@test/marketplace/support/app';
+import { FakeAccess, BASE_ENV, FakeChain, type Harness } from '@test/marketplace/support/app';
 import { memPool } from '@test/marketplace/support/db';
 
 /**
@@ -117,6 +118,7 @@ export async function createPaidApp(env: Record<string, string | undefined> = {}
       // No route here has an estimator, so the gate never calls it.
       { provide: Estimates, useValue: {} },
       { provide: SESSION_TOKENS, useValue: new SessionTokens('x402-middleware-test-secret-0123456789abcdef') },
+      { provide: AccessService, useValue: new FakeAccess() },
       TaskStore,
       TaskRecords,
       EscrowClient,

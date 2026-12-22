@@ -4,7 +4,7 @@ import { SESSION_TOKENS, SessionTokens } from '@/marketplace/auth/session-tokens
 import { WalletAuthService } from '@/marketplace/auth/wallet-auth.service';
 import { loadMarketplaceSettings, MARKETPLACE_SETTINGS } from '@/marketplace/config/settings';
 import { KnowledgeService } from '@/marketplace/hebbian/knowledge-store';
-import { WalletAuthGuard, X402Guard } from '@/marketplace/http/guards';
+import { ApprovedWalletGuard, WalletAuthGuard, X402Guard } from '@/marketplace/http/guards';
 import { AuthGate, FrontDoorOriginGate, SecurityHeaders } from '@/marketplace/http/middlewares';
 import { RateLimiter } from '@/marketplace/http/rate-limiter';
 import { MarketplaceRouterFilter } from '@/marketplace/http/router-exception.filter';
@@ -16,6 +16,7 @@ import { PmController } from '@/marketplace/pm/pm.controller';
 import { PmService } from '@/marketplace/pm/pm.service';
 import { RefundSweeperScheduler } from '@/marketplace/refunds/refund-sweeper.scheduler';
 import { A2AController } from '@/marketplace/routes/a2a.controller';
+import { AccessController } from '@/marketplace/routes/access.controller';
 import { AccountController } from '@/marketplace/routes/account.controller';
 import { AgentsController } from '@/marketplace/routes/agents.controller';
 import { EscrowV2Controller } from '@/marketplace/routes/escrow-v2.controller';
@@ -51,6 +52,7 @@ export const MARKETPLACE_CONTROLLERS = [
   TeamController,
   A2AController,
   AccountController,
+  AccessController,
   AgentsController,
   VerifyController,
   HebbianController,
@@ -82,6 +84,7 @@ export const MARKETPLACE_CONTROLLERS = [
     WalletAuthService,
     X402Guard,
     WalletAuthGuard,
+    ApprovedWalletGuard,
     StellarHealth,
     PmService,
     RefundSweeperScheduler,

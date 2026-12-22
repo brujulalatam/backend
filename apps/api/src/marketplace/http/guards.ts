@@ -1,8 +1,10 @@
 import { type CanActivate, type ExecutionContext, Inject, Injectable, SetMetadata } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
+import { AccessService } from '@brujula/code-review';
 import type { Request, Response } from 'express';
 import { MARKETPLACE_SETTINGS, type MarketplaceSettings } from '@/marketplace/config/settings';
-import { stateOf } from '@/marketplace/http/request-context';
+import { HttpError } from '@/marketplace/http/errors';
+import { authWallet, stateOf } from '@/marketplace/http/request-context';
 import { WalletAuthService } from '@/marketplace/auth/wallet-auth.service';
 import { EscrowPayments } from '@/marketplace/x402/escrow-payments';
 import { Estimates, type EstimateKind } from '@/marketplace/x402/estimates';
@@ -30,6 +32,16 @@ export interface X402Options {
 export const X402_GATE = 'marketplace:x402';
 export const X402Gate = (options: X402Options) => SetMetadata(X402_GATE, options);
 
+/**
+ * Paying does not cover what an agent costs the team (testnet USDC is free), so only wallets of people an
+ * admin approved may run one. Checked before anything is charged or claimed: a refused wallet keeps its money.
+ */
+async function requireApproved(access: AccessService, wallet: string): Promise<void> {
+  if (!(await access.walletApproved(wallet))) {
+    throw new HttpError(403, 'This wallet does not belong to an approved account. Sign in with GitHub on the dashboard and wait to be approved.');
+  }
+}
+
 @Injectable()
 export class X402Guard implements CanActivate {
   constructor(
@@ -38,6 +50,7 @@ export class X402Guard implements CanActivate {
     private readonly estimates: Estimates,
     private readonly auth: WalletAuthService,
     private readonly escrowPayments: EscrowPayments,
+    private readonly access: AccessService,
     @Inject(MARKETPLACE_SETTINGS) private readonly settings: MarketplaceSettings,
   ) {}
 
@@ -56,6 +69,7 @@ export class X402Guard implements CanActivate {
     // proves it with a session or a signed challenge before the payment is
     // verified (the 402 quote, without a signature, stays open to anyone).
     const callerWallet = this.x402.enabled && signature ? await this.auth.authenticate(req) : null;
+    if (callerWallet !== null) await requireApproved(this.access, callerWallet);
     const escrow = options.escrow;
     const payment = await this.x402.gate(signature, options.price, payTo, estimate, {
       callerWallet,
@@ -76,6 +90,17 @@ export class WalletAuthGuard implements CanActivate {
   async canActivate(context: ExecutionContext): Promise<boolean> {
     const req = context.switchToHttp().getRequest<Request>();
     stateOf(req).wallet = await this.auth.authenticate(req);
+    return true;
+  }
+}
+
+/** After `WalletAuthGuard`, on the routes that take money for an agent's work or start it. Results and refunds stay open. */
+@Injectable()
+export class ApprovedWalletGuard implements CanActivate {
+  constructor(private readonly access: AccessService) {}
+
+  async canActivate(context: ExecutionContext): Promise<boolean> {
+    await requireApproved(this.access, authWallet(context.switchToHttp().getRequest<Request>()));
     return true;
   }
 }

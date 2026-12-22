@@ -1,7 +1,10 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { AccessGuard, AdminGuard } from '@/access/access.guard';
+import { AccessService } from '@/access/access.service';
 import { AccessStore } from '@/access/access.store';
 import { AccessController } from '@/api/access.controller';
+import { deriveSessionKeys, hashToken } from '@/auth/crypto';
+import { SessionsStore } from '@/auth/sessions.store';
 import { codeReviewMigrations } from '@/migrations';
 import { QueueService } from '@/queue/queue.service';
 import type { WebUser } from '@/types';
@@ -31,7 +34,7 @@ describe.skipIf(!TEST_DATABASE_URL)('waitlist (Postgres)', () => {
   });
   afterAll(async () => db?.close());
   beforeEach(async () => {
-    await db.pool.query('TRUNCATE code_review_access, code_review_installations, code_review_deliveries, code_review_jobs, code_review_sessions CASCADE');
+    await db.pool.query('TRUNCATE code_review_access, code_review_access_wallets, code_review_installations, code_review_deliveries, code_review_jobs, code_review_sessions CASCADE');
   });
 
   const deliver = async (event: string, payload: Record<string, unknown>) =>
@@ -98,6 +101,31 @@ describe.skipIf(!TEST_DATABASE_URL)('waitlist (Postgres)', () => {
     expect(await deliver('pull_request', { action: 'opened', repository: { full_name: 'x/y' } })).toBe('not-approved');
   });
 
+  it('knows the person behind a GitHub session and behind a linked wallet', async () => {
+    const config = testConfig({ adminIds: [BOSS.id] });
+    const sessions = new SessionsStore(db.pool);
+    const service = new AccessService(access, sessions, config);
+    await access.register(ANA);
+    const ticket = await sessions.create(ANA, 'gh-token', 600, deriveSessionKeys(config.sessionSecret!), hashToken('nonce'));
+    const session = await sessions.redeem(ticket, 'nonce');
+    if (session.status !== 'redeemed') throw new Error(session.status);
+
+    expect(await service.person(session.token)).toMatchObject({ user: { id: 7 }, status: 'pending' });
+    expect(await service.person('forged')).toBeNull();
+    expect(await service.person(undefined)).toBeNull();
+
+    expect(await service.walletApproved('GANA')).toBe(false);
+    await service.linkWallet(ANA.id, 'GANA');
+    expect(await service.walletApproved('GANA')).toBe(false);
+    await controller.decide(as(BOSS), '7', { status: 'approved' });
+    expect(await service.walletApproved('GANA')).toBe(true);
+    expect(await service.walletApproved('GOTHER')).toBe(false);
+    await controller.decide(as(BOSS), '7', { status: 'blocked' });
+    expect(await service.walletApproved('GANA')).toBe(false);
+    await service.linkWallet(BOSS.id, 'GANA');
+    expect(await service.walletApproved('GANA')).toBe(true);
+  });
+
   it("works for an admin's installation, and forgets it once uninstalled", async () => {
     const org = account(500, 'acme', 'Organization');
     const boss = account(BOSS.id, BOSS.login);
@@ -106,15 +134,15 @@ describe.skipIf(!TEST_DATABASE_URL)('waitlist (Postgres)', () => {
     expect(await access.enabledInstallations()).toEqual([]);
   });
 
-  it('keeps the team and its installations working when the waitlist arrives', async () => {
+  it('puts everyone who had signed in on the waitlist, and keeps the installations it already worked for', async () => {
     const old = account(500, 'acme', 'Organization');
     await db.pool.query(`INSERT INTO code_review_sessions (id, user_id, login, user_json, github_token_enc, expires_at)
       VALUES ('s1', 7, 'ana', '{"name":"Ana","avatarUrl":"a"}', 'x', now()), ('s2', 7, 'ana', '{"name":"Ana","avatarUrl":"a"}', 'x', now())`);
     await db.pool.query(`INSERT INTO code_review_deliveries (delivery_id, event, installation_id, repository)
       VALUES ('o1', 'push', 40, 'acme/app'), ('o2', 'installation', 40, NULL), ('o3', 'push', NULL, 'x/y')`);
-    await db.pool.query('DROP TABLE code_review_access, code_review_installations');
+    await db.pool.query('DROP TABLE code_review_access, code_review_access_wallets, code_review_installations');
     await db.pool.query(codeReviewMigrations.migrations.find((migration) => migration.name === '0004_access')!.sql);
-    expect(await access.status(7)).toBe('approved');
+    expect(await access.people()).toMatchObject([{ user: { id: 7, name: 'Ana' }, status: 'pending' }]);
     expect(await access.enabledInstallations()).toEqual([40]);
     expect(await pull(40, old)).toBe('queued');
   });

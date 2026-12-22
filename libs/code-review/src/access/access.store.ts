@@ -24,8 +24,8 @@ function account(value: unknown): Account | null {
 }
 
 /**
- * Who may use Lyzard. The GitHub App is public, so anyone can sign in and install it, but reviews spend
- * the team's money: everyone starts on a waitlist (`pending`) until an admin (`CODE_REVIEW_ADMIN_IDS`)
+ * Who may use Brújula's agents. The GitHub App is public, so anyone can sign in and install it, but reviews,
+ * plans and hires spend the team's money: everyone starts on a waitlist (`pending`) until an admin (`CODE_REVIEW_ADMIN_IDS`)
  * approves them, and webhooks only count from installations of an approved person. People are keyed by
  * GitHub's numeric id, because a login can be renamed and then taken by someone else.
  */
@@ -108,6 +108,21 @@ export class AccessStore {
     return (result.rowCount ?? 0) > 0;
   }
 
+  /** A wallet belongs to one person: the last one who proved control of it. */
+  async linkWallet(userId: number, wallet: string): Promise<void> {
+    await this.pool.query(
+      `INSERT INTO code_review_access_wallets (wallet, user_id) VALUES ($1, $2)
+       ON CONFLICT (wallet) DO UPDATE SET user_id = EXCLUDED.user_id, linked_at = now()`,
+      [wallet, userId],
+    );
+  }
+
+  async walletApproved(wallet: string): Promise<boolean> {
+    const result = await this.pool.query<{ user_id: string }>('SELECT user_id FROM code_review_access_wallets WHERE wallet = $1', [wallet]);
+    const row = result.rows[0];
+    return !!row && (await this.status(Number(row.user_id))) === 'approved';
+  }
+
   /**
    * Keeps track of whose installation a delivery comes from. GitHub names the installer only in the
    * `installation*` events (only an administrator of the account can cause those); the rest name the
@@ -146,7 +161,7 @@ export class AccessStore {
     return result.rows.map((row) => Number(row.id));
   }
 
-  async installationEnabled(installationId: number | null, db: PoolClient): Promise<boolean> {
+  async installationEnabled(installationId: number | null, db: Pool | PoolClient = this.pool): Promise<boolean> {
     if (installationId === null) return false;
     const result = await db.query(`${ENABLED} AND i.installation_id = $2`, [this.admins, installationId]);
     return (result.rowCount ?? 0) > 0;

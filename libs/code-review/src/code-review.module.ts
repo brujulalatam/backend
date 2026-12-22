@@ -1,5 +1,6 @@
-import { Logger, Module, type OnModuleInit } from '@nestjs/common';
+import { Global, Logger, Module, type OnModuleInit } from '@nestjs/common';
 import { AccessGuard, AdminGuard } from '@/access/access.guard';
+import { AccessService } from '@/access/access.service';
 import { AccessStore } from '@/access/access.store';
 import { AccessController } from '@/api/access.controller';
 import { AnchorService } from '@/api/anchor.service';
@@ -26,7 +27,9 @@ import { GitHubWebhooksController } from '@/webhooks/webhooks.controller';
  * Lyzard's side of the backend: GitHub webhooks, the job queue the bot works from, the bot's data API
  * (`/v1/bot`) and the code review API the dashboard uses (`/v1/code-review`). Needs `DatabaseModule`
  * (global) and `NestFactory.create(..., { rawBody: true })` for webhook signatures.
+ * Global because the marketplace asks its `AccessService` who may run agents.
  */
+@Global()
 @Module({
   controllers: [GitHubWebhooksController, BotController, CodeReviewAuthController, AccessController, CodeReviewController],
   providers: [
@@ -50,6 +53,7 @@ import { GitHubWebhooksController } from '@/webhooks/webhooks.controller';
     SessionsStore,
     SessionGuard,
     AccessStore,
+    AccessService,
     AccessGuard,
     AdminGuard,
     BotAuthGuard,
@@ -57,7 +61,7 @@ import { GitHubWebhooksController } from '@/webhooks/webhooks.controller';
     RepositoriesService,
     SchedulerService,
   ],
-  exports: [QueueService],
+  exports: [QueueService, AccessService],
 })
 export class CodeReviewModule implements OnModuleInit {
   onModuleInit(): void {

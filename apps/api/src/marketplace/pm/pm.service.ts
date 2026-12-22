@@ -1,5 +1,5 @@
-import { createHmac, timingSafeEqual } from 'node:crypto';
 import { Inject, Injectable } from '@nestjs/common';
+import { AccessService } from '@brujula/code-review';
 import type { Request, Response } from 'express';
 import { MARKETPLACE_SETTINGS, type MarketplaceSettings } from '@/marketplace/config/settings';
 import { StellarChain } from '@/marketplace/stellar/chain';
@@ -9,69 +9,18 @@ import { StellarChain } from '@/marketplace/stellar/chain';
  * Next.js route with the same request and response bodies. The user-facing
  * error messages stay in Spanish: the dashboard shows them as they are.
  *
- * Differences from the Next.js route, both required by the move: the session
- * JWT arrives as `Authorization: Bearer <token>` (the dashboard reads it from
- * its httpOnly cookie and forwards it from its server), and this is the
- * process that holds the mcp-meta key.
+ * Who may use it is the waitlist's business, not a wallet's: the GitHub session
+ * token arrives as `Authorization: Bearer <token>` (the dashboard reads it from
+ * its httpOnly cookie and forwards it from its server), and the person must be
+ * approved. This is the process that holds the mcp-meta key.
  */
-export type SessionFailure = 'no_session' | 'malformed' | 'bad_signature' | 'expired' | 'no_subject' | 'no_secret';
-
-export type SessionResult =
-  | { ok: true; session: { address: string; expiresAt: number } }
-  | { ok: false; reason: SessionFailure };
-
 /** Only these two operations: an open proxy to `/v1/execute` would let anyone run any pod. */
 const ALLOWED = new Set(['plan', 'revise']);
 /** A plan is one long generation (about ninety seconds on a free model, plus one retry). */
 export const PM_TIMEOUT_MS = 300_000;
 const WINDOW_MS = 60 * 60 * 1000;
 
-function base64urlToBuffer(value: string): Buffer {
-  const padded = value.replace(/-/g, '+').replace(/_/g, '/');
-  return Buffer.from(padded.padEnd(Math.ceil(padded.length / 4) * 4, '='), 'base64');
-}
-
-function sessionSecret(): string | null {
-  const value = process.env.SESSION_TOKEN_SECRET?.trim();
-  return value && value.length >= 32 ? value : null;
-}
-
-/** The Next.js `verifySession`, unchanged: HS256 over `header.payload`, then `exp`, then `sub`. */
-export function verifySession(token: string | undefined | null): SessionResult {
-  if (!token) return { ok: false, reason: 'no_session' };
-  const key = sessionSecret();
-  if (!key) return { ok: false, reason: 'no_secret' };
-
-  const parts = token.split('.');
-  if (parts.length !== 3) return { ok: false, reason: 'malformed' };
-  const [headerB64, payloadB64, signatureB64] = parts as [string, string, string];
-
-  // HS256, fixed. The header is not consulted on purpose.
-  const expected = createHmac('sha256', key).update(`${headerB64}.${payloadB64}`).digest();
-  const given = base64urlToBuffer(signatureB64);
-  if (given.length !== expected.length) return { ok: false, reason: 'bad_signature' };
-  if (!timingSafeEqual(given, expected)) return { ok: false, reason: 'bad_signature' };
-
-  let payload: { sub?: unknown; exp?: unknown; typ?: unknown };
-  try {
-    payload = JSON.parse(base64urlToBuffer(payloadB64).toString('utf8')) as { sub?: unknown; exp?: unknown; typ?: unknown };
-  } catch {
-    return { ok: false, reason: 'malformed' };
-  }
-  if (payload === null || typeof payload !== 'object') return { ok: false, reason: 'malformed' };
-  // A refresh token (`typ: refresh`) renews a session; it is never a session itself.
-  if (payload.typ !== undefined) return { ok: false, reason: 'malformed' };
-
-  const exp = typeof payload.exp === 'number' ? payload.exp : 0;
-  // Checked after the signature: a forged expired token reads as forged.
-  if (!exp || Date.now() / 1000 >= exp) return { ok: false, reason: 'expired' };
-
-  const sub = typeof payload.sub === 'string' ? payload.sub.trim() : '';
-  if (!sub) return { ok: false, reason: 'no_subject' };
-  return { ok: true, session: { address: sub, expiresAt: exp } };
-}
-
-/** The bearer token, or undefined (which reads as `no_session`). */
+/** The bearer token, or undefined (which reads as signed out). */
 export function bearerToken(req: Request): string | undefined {
   const header = req.header('authorization') ?? '';
   if (!header.startsWith('Bearer ')) return undefined;
@@ -111,11 +60,12 @@ export async function readJsonBody(req: Request): Promise<BodyResult> {
 
 @Injectable()
 export class PmService {
-  /** Recent plan timestamps per wallet: in memory on purpose, as in the original. */
-  private readonly recent = new Map<string, number[]>();
+  /** Recent plan timestamps per person (GitHub id): in memory on purpose, as in the original. */
+  private readonly recent = new Map<number, number[]>();
 
   constructor(
     private readonly chain: StellarChain,
+    private readonly access: AccessService,
     @Inject(MARKETPLACE_SETTINGS) private readonly settings: MarketplaceSettings,
   ) {}
 
@@ -133,44 +83,44 @@ export class PmService {
     return process.env.AUTH_PAID_KEY || process.env.AUTH_FREE_KEY || '';
   }
 
-  rateLimit(address: string): { allowed: boolean; retryAfterSeconds: number } {
+  rateLimit(userId: number): { allowed: boolean; retryAfterSeconds: number } {
     const now = Date.now();
     const cutoff = now - WINDOW_MS;
-    const hits = (this.recent.get(address) ?? []).filter((t) => t > cutoff);
+    const hits = (this.recent.get(userId) ?? []).filter((t) => t > cutoff);
     if (hits.length >= this.plansPerHour) {
-      this.recent.set(address, hits);
+      this.recent.set(userId, hits);
       const retryAfterSeconds = Math.max(1, Math.ceil(((hits[0] as number) + WINDOW_MS - now) / 1000));
       return { allowed: false, retryAfterSeconds };
     }
     hits.push(now);
-    this.recent.set(address, hits);
+    this.recent.set(userId, hits);
     if (this.recent.size > 5000) {
       for (const [key, times] of this.recent) if (!times.some((t) => t > cutoff)) this.recent.delete(key);
     }
     return { allowed: true, retryAfterSeconds: 0 };
   }
 
-  /** Forget every wallet's window (tests). */
+  /** Forget everyone's window (tests). */
   reset(): void {
     this.recent.clear();
   }
 
-  /** The whole route: session, then the per-wallet limit, then the body, then the upstream call. */
+  /** The whole route: the person, then their limit, then the body, then the upstream call. */
   async handle(req: Request, res: Response, readBody: () => Promise<BodyResult>): Promise<void> {
-    const session = verifySession(bearerToken(req));
-    if (!session.ok) {
-      if (session.reason === 'no_secret') {
-        res.status(500).json({ error: 'la sesión no está configurada en el servidor' });
-        return;
-      }
-      res.status(401).json({
-        error: session.reason === 'expired' ? 'tu sesión venció — volvé a entrar' : 'necesitás una cuenta para usar el PM',
-        reason: session.reason,
+    const person = await this.access.person(bearerToken(req));
+    if (!person) {
+      res.status(401).json({ error: 'entrá con GitHub para usar el PM', reason: 'no_session' });
+      return;
+    }
+    if (person.status !== 'approved') {
+      res.status(403).json({
+        error: person.status === 'blocked' ? 'tu cuenta no tiene acceso' : 'estás en la lista de espera: un administrador tiene que habilitarte',
+        reason: 'not-approved',
       });
       return;
     }
 
-    const limit = this.rateLimit(session.session.address);
+    const limit = this.rateLimit(person.user.id);
     if (!limit.allowed) {
       const minutes = Math.ceil(limit.retryAfterSeconds / 60);
       res.setHeader('Retry-After', String(limit.retryAfterSeconds));

@@ -16,7 +16,7 @@ import {
 import { MARKETPLACE_SETTINGS, type MarketplaceSettings } from '@/marketplace/config/settings';
 import { DetailExceptionFilter } from '@/marketplace/http/detail-exception.filter';
 import { HttpError } from '@/marketplace/http/errors';
-import { WalletAuthGuard, X402Gate, X402Guard } from '@/marketplace/http/guards';
+import { ApprovedWalletGuard, WalletAuthGuard, X402Gate, X402Guard } from '@/marketplace/http/guards';
 import { RateLimiter } from '@/marketplace/http/rate-limiter';
 import { authWallet, paymentWallet } from '@/marketplace/http/request-context';
 import { validateBody } from '@/marketplace/http/validation';
@@ -151,7 +151,7 @@ export class TeamController {
   }
 
   @Get('execute-team/:task_id')
-  @UseGuards(WalletAuthGuard)
+  @UseGuards(WalletAuthGuard, ApprovedWalletGuard)
   async executeTeam(@Param('task_id') taskId: string, @Req() req: Request, @Res() res: Response): Promise<void> {
     const wallet = authWallet(req);
     const task = await this.records.load(taskId, wallet);

@@ -101,14 +101,22 @@ describe('debug endpoints', () => {
         TOOL_REGISTRY_CONTRACT_ID: 'CARJRAXMYOM7TNNCR2K4OVZTO6BYUTUIW5AB2ZHDSF5UZXBSWU7YZQBW',
         X402_ENABLED: 'false',
         X402_NETWORK: undefined,
+        DEBUG_ENDPOINTS: 'true',
       },
     });
     expect((await h.request('/debug/mcp-meta')).status).toBe(404);
     expect((await h.request('/debug/stream-debate')).status).toBe(404);
   });
 
-  it('reach the handler on testnet (mcp-meta down is reported, not raised)', async () => {
+  it('are off unless turned on: they run agents for anyone', async () => {
     h = await createMarketplaceApp();
+    expect((await h.request('/debug/mcp-meta')).status).toBe(404);
+    expect((await h.request('/debug/stream-debate')).status).toBe(404);
+    expect(h.chain.http.calls).toHaveLength(0);
+  });
+
+  it('reach the handler on testnet (mcp-meta down is reported, not raised)', async () => {
+    h = await createMarketplaceApp({ env: { DEBUG_ENDPOINTS: 'true' } });
     const resp = await h.request('/debug/mcp-meta');
     expect(resp.status).toBe(200);
     const body = (await resp.json()) as Record<string, unknown>;
@@ -117,7 +125,7 @@ describe('debug endpoints', () => {
   });
 
   it('report mcp-meta health and the A2A ping when it is up', async () => {
-    h = await createMarketplaceApp();
+    h = await createMarketplaceApp({ env: { DEBUG_ENDPOINTS: 'true' } });
     h.chain.http.on('GET', 'http://mcp.test/health', () => new Response('ok', { status: 200 }));
     h.chain.http.on('POST', 'http://mcp.test/a2a', () => json({ jsonrpc: '2.0', id: 1, result: {} }));
     const body = (await (await h.request('/debug/mcp-meta')).json()) as Record<string, unknown>;

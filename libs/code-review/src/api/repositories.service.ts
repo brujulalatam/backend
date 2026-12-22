@@ -1,4 +1,5 @@
 import { Inject, Injectable, Logger } from '@nestjs/common';
+import { AccessStore } from '@/access/access.store';
 import type { CodeReviewConfig } from '@/config';
 import { SessionsStore, type SessionContext } from '@/auth/sessions.store';
 import { StateStore } from '@/bot/state.store';
@@ -37,6 +38,7 @@ export class RepositoriesService {
     private readonly state: StateStore,
     private readonly queue: QueueService,
     private readonly fixes: FixesStore,
+    private readonly access: AccessStore,
   ) {}
 
   async appSlug(): Promise<string> {
@@ -147,9 +149,14 @@ export class RepositoriesService {
     return fix;
   }
 
+  /**
+   * The repository of a job someone asks for. Being approved is not enough: Lyzard must be installed there by
+   * someone approved, as for webhooks, or a collaborator would open a stranger's account to it.
+   */
   private async writableRepository(session: SessionContext, owner: string, name: string): Promise<WebRepo> {
     const repo = await this.repository(session, owner, name);
     if (!repo.canWrite) throw new ApiError(403, 'no-write');
+    if (!(await this.access.installationEnabled(repo.installationId))) throw new ApiError(403, 'installation-not-approved');
     return repo;
   }
 

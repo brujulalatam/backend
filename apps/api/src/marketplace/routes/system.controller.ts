@@ -143,10 +143,10 @@ export class SystemController {
   }
 
   private requireDevEnvironment(): void {
-    if (this.settings.stellar.network === 'public') throw new HttpError(404, 'Not found');
+    if (!this.settings.debugEndpoints || this.settings.stellar.network === 'public') throw new HttpError(404, 'Not found');
   }
 
-  /** Connectivity and an A2A ping against mcp-meta. Testnet only. */
+  /** Connectivity and an A2A ping against mcp-meta. Testnet with `DEBUG_ENDPOINTS=true` only. */
   @Get('debug/mcp-meta')
   async debugMcpMeta(): Promise<Record<string, unknown>> {
     this.requireDevEnvironment();
@@ -178,7 +178,7 @@ export class SystemController {
     return result;
   }
 
-  /** The streaming debate path end to end. Testnet only: each call spends real model budget. */
+  /** The streaming debate path end to end. Testnet with `DEBUG_ENDPOINTS=true` only: each call spends real model budget. */
   @Get('debug/stream-debate')
   async debugStreamDebate(@Res() res: Response): Promise<void> {
     this.requireDevEnvironment();

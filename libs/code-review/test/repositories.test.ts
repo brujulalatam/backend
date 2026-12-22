@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import type { AccessStore } from '@/access/access.store';
 import { RepositoriesService } from '@/api/repositories.service';
 import type { SessionContext, SessionsStore } from '@/auth/sessions.store';
 import type { StateStore } from '@/bot/state.store';
@@ -56,7 +57,7 @@ const doneReport = (overrides: Partial<ProjectReport> = {}): ProjectReport => ({
   ...overrides,
 });
 
-function setup(repos: WebRepo[], options: { fail?: number; report?: ProjectReport | null; nothingToFix?: boolean } = {}) {
+function setup(repos: WebRepo[], options: { fail?: number; report?: ProjectReport | null; nothingToFix?: boolean; enabled?: number[] } = {}) {
   const session: SessionContext = { sessionId: 's1', user: { id: 1, login: 'ana', name: null, avatarUrl: '' }, githubToken: 'ghu_x' };
   const github: WebGitHub = {
     authorizeUrl: () => '',
@@ -96,6 +97,7 @@ function setup(repos: WebRepo[], options: { fail?: number; report?: ProjectRepor
     { pullStatuses: async () => new Map([[7, status]]), latestAppSlug: async () => 'lyzard-dev' } as unknown as StateStore,
     { enqueue: async (job: EnqueueInput) => (jobs.push(job), { id: '1', coalesced: false, duplicate: false }), events: { emit: () => true } } as unknown as QueueService,
     fixes,
+    { installationEnabled: async (id: number) => (options.enabled ?? [42]).includes(id) } as unknown as AccessStore,
   );
   return { service, session, revoked, jobs, status, fixRequests };
 }
@@ -117,6 +119,18 @@ describe('repository access', () => {
     expect(await errorOf(() => service.requestReview(session, 'Acme', 'App', 7))).toEqual({ status: 403, code: 'no-write' });
     expect(await errorOf(() => service.startProject(session, 'Acme', 'App', 'main', 'en'))).toEqual({ status: 403, code: 'no-write' });
     expect(jobs).toHaveLength(0);
+  });
+
+  it('starts nothing where nobody approved installed Lyzard, though the person is', async () => {
+    const { service, session, jobs, fixRequests } = setup([repo()], { enabled: [7] });
+    const refused = { status: 403, code: 'installation-not-approved' };
+    expect(await errorOf(() => service.requestReview(session, 'Acme', 'App', 7))).toEqual(refused);
+    expect(await errorOf(() => service.startProject(session, 'Acme', 'App', 'main', 'en'))).toEqual(refused);
+    expect(await errorOf(() => service.startFix(session, 'Acme', 'App', '20261221000000000-abcdef', { scope: 'all' }))).toEqual(refused);
+    expect(jobs).toHaveLength(0);
+    expect(fixRequests).toHaveLength(0);
+    // Reading stays open: it costs nothing.
+    expect((await service.view(session, 'Acme', 'App')).pulls).toHaveLength(1);
   });
 
   it('queues the manual review job the bot expects', async () => {

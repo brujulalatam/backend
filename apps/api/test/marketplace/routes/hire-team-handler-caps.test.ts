@@ -1,3 +1,4 @@
+import { Keypair } from '@stellar/stellar-sdk';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Orchestrator } from '@/marketplace/stellar/orchestrator';
 import * as team from '@/marketplace/team/team';
@@ -50,7 +51,7 @@ describe('capabilities cap in the handler', () => {
     h = await gateOff();
     const resp = await h.request(
       '/api/hire-team',
-      postJson({ task: 'x', capabilities: Array.from({ length: 11 }, (_, i) => `cap-${i}`), budget_xlm: 1000.0 }),
+      postJson({ task: 'x', capabilities: Array.from({ length: 11 }, (_, i) => `cap-${i}`), budget_xlm: 1000.0 }, { authorization: `Bearer ${h.bearer(Keypair.random().publicKey())}` }),
     );
     expect(resp.status).toBe(413);
     const body = (await resp.json()) as { detail: string };
@@ -66,7 +67,7 @@ describe('capabilities cap in the handler', () => {
     vi.spyOn(h.app.get(Orchestrator), 'keypair').mockReturnValue(null); // _load_orchestrator_kp → None
     const resp = await h.request(
       '/api/hire-team',
-      postJson({ task: 'x', capabilities: Array.from({ length: 10 }, (_, i) => `cap-${i}`), budget_xlm: 10.0 }),
+      postJson({ task: 'x', capabilities: Array.from({ length: 10 }, (_, i) => `cap-${i}`), budget_xlm: 10.0 }, { authorization: `Bearer ${h.bearer(Keypair.random().publicKey())}` }),
     );
     // The Python test only required "not a 413 from the cap check" (its FakeAgent
     // had no rep_score, so building the response could raise downstream).
@@ -81,7 +82,7 @@ describe('team size cap in the handler', () => {
   it('answers 413 when compose_team returns 11 agents', async () => {
     h = await gateOff();
     vi.mocked(composeTeam).mockReturnValueOnce(Array.from({ length: 11 }, (_, i) => fakeAgent(`a${i}`)));
-    const resp = await h.request('/api/hire-team', postJson({ task: 'x', capabilities: ['cap-1', 'cap-2'], budget_xlm: 10.0 }));
+    const resp = await h.request('/api/hire-team', postJson({ task: 'x', capabilities: ['cap-1', 'cap-2'], budget_xlm: 10.0 }, { authorization: `Bearer ${h.bearer(Keypair.random().publicKey())}` }));
     expect(resp.status).toBe(413);
     const body = (await resp.json()) as { detail: string };
     expect(body.detail.toLowerCase()).toContain('team too large');
@@ -94,7 +95,7 @@ describe('status code', () => {
     h = await gateOff();
     vi.mocked(composeTeam).mockReturnValueOnce([fakeAgent('a')]);
     vi.spyOn(h.app.get(Orchestrator), 'keypair').mockReturnValue(null);
-    const resp = await h.request('/api/hire-team', postJson({ task: 'x', capabilities: ['cap-0'], budget_xlm: 10.0 }));
+    const resp = await h.request('/api/hire-team', postJson({ task: 'x', capabilities: ['cap-0'], budget_xlm: 10.0 }, { authorization: `Bearer ${h.bearer(Keypair.random().publicKey())}` }));
     expect(resp.status).toBe(200);
   });
 });

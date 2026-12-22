@@ -57,6 +57,8 @@ describe.skipIf(!TEST_DATABASE_URL)('HTTP routes (Postgres)', () => {
         headers: { 'content-type': 'application/json', 'x-github-event': 'pull_request', 'x-github-delivery': 'http-1', 'x-hub-signature-256': signBody(WEBHOOK_SECRET, payload) },
         body: payload,
       });
+    await app.get<pg.Pool>(PG_POOL).query(`INSERT INTO code_review_installations (installation_id, account_login, trusted) VALUES (42, 'acme', true)`);
+    expect(await (await bot('/v1/bot/installations')).json()).toEqual({ enabled: [42] });
     const first = await send();
     expect(first.status).toBe(202);
     expect(await first.json()).toMatchObject({ status: 'queued' });
@@ -104,7 +106,7 @@ describe.skipIf(!TEST_DATABASE_URL)('HTTP routes (Postgres)', () => {
   });
 
   it('answers 401 on dashboard routes without a session, and for a used ticket', async () => {
-    expect((await fetch(`${base}/v1/code-review/me`)).status).toBe(401);
+    for (const path of ['me', 'repos', 'access']) expect((await fetch(`${base}/v1/code-review/${path}`)).status).toBe(401);
     const ticket = await fetch(`${base}/v1/code-review/auth/ticket`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ticket: 'nope', nonce: 'x' }) });
     // Sign-in is not configured in this test (no OAuth client): the route says so.
     expect([401, 503]).toContain(ticket.status);

@@ -1,4 +1,8 @@
-import { Logger, Module, type OnModuleInit } from '@nestjs/common';
+import { Global, Logger, Module, type OnModuleInit } from '@nestjs/common';
+import { AccessGuard, AdminGuard } from '@/access/access.guard';
+import { AccessService } from '@/access/access.service';
+import { AccessStore } from '@/access/access.store';
+import { AccessController } from '@/api/access.controller';
 import { AnchorService } from '@/api/anchor.service';
 import { CodeReviewAuthController, CALLBACK_PATH } from '@/api/auth.controller';
 import { CodeReviewController } from '@/api/code-review.controller';
@@ -23,9 +27,11 @@ import { GitHubWebhooksController } from '@/webhooks/webhooks.controller';
  * Lyzard's side of the backend: GitHub webhooks, the job queue the bot works from, the bot's data API
  * (`/v1/bot`) and the code review API the dashboard uses (`/v1/code-review`). Needs `DatabaseModule`
  * (global) and `NestFactory.create(..., { rawBody: true })` for webhook signatures.
+ * Global because the marketplace asks its `AccessService` who may run agents.
  */
+@Global()
 @Module({
-  controllers: [GitHubWebhooksController, BotController, CodeReviewAuthController, CodeReviewController],
+  controllers: [GitHubWebhooksController, BotController, CodeReviewAuthController, AccessController, CodeReviewController],
   providers: [
     { provide: CODE_REVIEW_CONFIG, useFactory: (): CodeReviewConfig => loadCodeReviewConfig() },
     {
@@ -46,16 +52,20 @@ import { GitHubWebhooksController } from '@/webhooks/webhooks.controller';
     StateStore,
     SessionsStore,
     SessionGuard,
+    AccessStore,
+    AccessService,
+    AccessGuard,
+    AdminGuard,
     BotAuthGuard,
     AnchorService,
     RepositoriesService,
     SchedulerService,
   ],
-  exports: [QueueService],
+  exports: [QueueService, AccessService],
 })
 export class CodeReviewModule implements OnModuleInit {
   onModuleInit(): void {
     const missing = missingSettings(loadCodeReviewConfig());
-    if (missing.length > 0) new Logger('CodeReview').warn(`not configured, these routes answer 503: ${missing.join(', ')}`);
+    if (missing.length > 0) new Logger('CodeReview').warn(`not configured, what each one covers is off: ${missing.join(', ')}`);
   }
 }

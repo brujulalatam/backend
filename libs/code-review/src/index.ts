@@ -1,3 +1,4 @@
+export { AccessService, type Person } from '@/access/access.service';
 export { CodeReviewModule } from '@/code-review.module';
 export { codeReviewMigrations } from '@/migrations';
 export { type CodeReviewConfig, loadCodeReviewConfig } from '@/config';

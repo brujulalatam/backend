@@ -155,5 +155,49 @@ export const codeReviewMigrations: MigrationSet = {
         CREATE INDEX IF NOT EXISTS code_review_fixes_report ON code_review_fixes (report_id, id DESC);
       `,
     },
+    {
+      // The waitlist (src/access). Until now the GitHub App was private to the organization, so every
+      // installation seen so far is the team's and keeps working. People all start on the waitlist, the ones who
+      // had signed in already listed for the admins (CODE_REVIEW_ADMIN_IDS).
+      name: '0004_access',
+      sql: `
+        CREATE TABLE IF NOT EXISTS code_review_access (
+          user_id BIGINT PRIMARY KEY,
+          login TEXT NOT NULL,
+          name TEXT,
+          avatar_url TEXT NOT NULL DEFAULT '',
+          status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'approved', 'blocked')),
+          requested_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+          decided_at TIMESTAMPTZ,
+          decided_by TEXT
+        );
+        CREATE TABLE IF NOT EXISTS code_review_installations (
+          installation_id BIGINT PRIMARY KEY,
+          account_id BIGINT,
+          account_login TEXT NOT NULL,
+          installed_by BIGINT,
+          trusted BOOLEAN NOT NULL DEFAULT false,
+          created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+        );
+        CREATE TABLE IF NOT EXISTS code_review_access_wallets (
+          wallet TEXT PRIMARY KEY,
+          user_id BIGINT NOT NULL,
+          linked_at TIMESTAMPTZ NOT NULL DEFAULT now()
+        );
+        INSERT INTO code_review_access (user_id, login, name, avatar_url)
+          SELECT DISTINCT ON (user_id) user_id, login, user_json->>'name', COALESCE(user_json->>'avatarUrl', '')
+          FROM code_review_sessions ORDER BY user_id, created_at DESC
+          ON CONFLICT DO NOTHING;
+        INSERT INTO code_review_installations (installation_id, account_login, trusted)
+          SELECT installation_id, COALESCE(max(login), ''), true FROM (
+            SELECT installation_id, split_part(repository, '/', 1) AS login FROM code_review_deliveries WHERE installation_id IS NOT NULL
+            UNION ALL
+            SELECT installation_id, owner FROM code_review_reports WHERE installation_id IS NOT NULL
+            UNION ALL
+            SELECT installation_id, NULL FROM code_review_fixes WHERE installation_id IS NOT NULL
+          ) seen GROUP BY installation_id
+          ON CONFLICT DO NOTHING;
+      `,
+    },
   ],
 };

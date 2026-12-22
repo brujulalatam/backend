@@ -9,7 +9,7 @@ import { EscrowEventIndexer } from '@/marketplace/escrow-v2/event-indexer';
 import { verifyEvidence } from '@/marketplace/evidence/evidence-format';
 import { DetailExceptionFilter } from '@/marketplace/http/detail-exception.filter';
 import { HttpError } from '@/marketplace/http/errors';
-import { WalletAuthGuard } from '@/marketplace/http/guards';
+import { ApprovedWalletGuard, WalletAuthGuard } from '@/marketplace/http/guards';
 import { RateLimiter } from '@/marketplace/http/rate-limiter';
 import { authWallet } from '@/marketplace/http/request-context';
 import { queryInt, validateBody } from '@/marketplace/http/validation';
@@ -275,7 +275,7 @@ export class EscrowV2Controller {
    */
   @Post('escrows/build-create')
   @HttpCode(200)
-  @UseGuards(WalletAuthGuard)
+  @UseGuards(WalletAuthGuard, ApprovedWalletGuard)
   async buildCreate(@Req() req: Request): Promise<Record<string, unknown>> {
     this.requireConfigured();
     const client = authWallet(req);
@@ -422,7 +422,7 @@ export class EscrowV2Controller {
    * evidence hash is submitted with its delivery key. Only the client that funded the escrow can start it.
    */
   @Post('escrows/:task_id/execute')
-  @UseGuards(WalletAuthGuard)
+  @UseGuards(WalletAuthGuard, ApprovedWalletGuard)
   async execute(@Param('task_id') taskId: string, @Req() req: Request, @Res() res: Response): Promise<void> {
     this.requireConfigured();
     const wallet = authWallet(req);

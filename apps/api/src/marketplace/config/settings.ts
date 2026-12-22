@@ -88,6 +88,8 @@ export interface MarketplaceSettings {
   stellarLowBalanceXlm: number;
   azureFdid: string;
   pmPlansPerHour: number;
+  /** `/debug/*` runs agents for anyone who asks: off unless a developer turns it on. */
+  debugEndpoints: boolean;
   /**
    * Optional: name of a header carrying the real client IP (for example
    * `CF-Connecting-IP` behind Cloudflare). Empty keeps the original behaviour:
@@ -288,6 +290,7 @@ export function loadMarketplaceSettings(env: Env = process.env): MarketplaceSett
     stellarLowBalanceXlm: pyFloat(env, 'STELLAR_LOW_BALANCE_XLM', '10'),
     azureFdid: getenv(env, 'AZURE_FDID', '').trim(),
     // Exactly the Next.js route's parse: `Number(PM_PLANS_PER_HOUR || "12")`.
+    debugEndpoints: getenv(env, 'DEBUG_ENDPOINTS', 'false').toLowerCase() === 'true',
     pmPlansPerHour: Number(env.PM_PLANS_PER_HOUR || '12'),
     rateLimitIpHeader: (env.RATE_LIMIT_IP_HEADER ?? '').trim(),
   };

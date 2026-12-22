@@ -1,6 +1,7 @@
 import { Global, type INestApplication, Module } from '@nestjs/common';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { Test, type TestingModuleBuilder } from '@nestjs/testing';
+import { AccessService, type Person } from '@brujula/code-review';
 import { PG_POOL } from '@brujula/database';
 import { Keypair } from '@stellar/stellar-sdk';
 import type { Pool } from 'pg';
@@ -145,8 +146,30 @@ export const BASE_ENV: Record<string, string | undefined> = {
   PM_PLANS_PER_HOUR: undefined,
 };
 
+/**
+ * The waitlist, which the API gets from the code review module. Wallets are approved unless listed in
+ * `refused`; `person` knows the GitHub sessions `signIn` handed out.
+ */
+export class FakeAccess {
+  readonly refused = new Set<string>();
+  readonly linked = new Map<string, number>();
+  private readonly people = new Map<string, Person>();
+
+  /** A GitHub session token for a person with this standing. */
+  signIn(id: number, status: Person['status'] = 'approved'): string {
+    const token = `github-${id}-${status}`;
+    this.people.set(token, { user: { id, login: `user${id}`, name: null, avatarUrl: '' }, status });
+    return token;
+  }
+
+  person = async (token: string | null | undefined): Promise<Person | null> => this.people.get(token ?? '') ?? null;
+  linkWallet = async (userId: number, wallet: string): Promise<void> => void this.linked.set(wallet, userId);
+  walletApproved = async (wallet: string): Promise<boolean> => !this.refused.has(wallet);
+}
+
 export interface Harness {
   app: INestApplication;
+  access: FakeAccess;
   url: string;
   pool: Pool;
   chain: FakeChain;
@@ -165,9 +188,16 @@ export interface Harness {
 
 @Global()
 @Module({})
-class FakeDatabaseModule {
-  static withPool(pool: Pool) {
-    return { module: FakeDatabaseModule, providers: [{ provide: PG_POOL, useValue: pool }], exports: [PG_POOL] };
+class FakeGlobalsModule {
+  static with(pool: Pool, access: FakeAccess) {
+    return {
+      module: FakeGlobalsModule,
+      providers: [
+        { provide: PG_POOL, useValue: pool },
+        { provide: AccessService, useValue: access },
+      ],
+      exports: [PG_POOL, AccessService],
+    };
   }
 }
 
@@ -201,8 +231,9 @@ export async function createMarketplaceApp(
   const settings = loadMarketplaceSettings();
   const chain = new FakeChain(settings);
   const pool = memPool();
+  const access = new FakeAccess();
 
-  let builder = Test.createTestingModule({ imports: [FakeDatabaseModule.withPool(pool), MarketplaceModule] })
+  let builder = Test.createTestingModule({ imports: [FakeGlobalsModule.with(pool, access), MarketplaceModule] })
     .overrideProvider(MARKETPLACE_SETTINGS)
     .useValue(settings)
     .overrideProvider(StellarChain)
@@ -233,6 +264,7 @@ export async function createMarketplaceApp(
 
   return {
     app,
+    access,
     url,
     pool,
     chain,

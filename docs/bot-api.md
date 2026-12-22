@@ -250,6 +250,20 @@ These are claims for periodic work, for example the daily branch sweep of each r
 - `POST /v1/bot/throttles/release` with `{ "key" }` → 204. This forgets the claim, for example when the sweep
   failed or the repository turned it off.
 
+## Installations and the waitlist
+
+The GitHub App is public, so anyone can install it, but Lyzard only works for people an admin approved.
+
+- An installation is enabled when the account it is on, or the person who installed it, is approved or an admin.
+  Installations from before the waitlist stay enabled (`trusted`).
+- Deliveries of any other installation answer 202 `{ "status": "not-approved" }` and queue no job, so they cost
+  nothing. They are not replayed after an approval: the next event on the pull request is the first one reviewed.
+- Reviews, project reports and fixes asked for from the dashboard need an enabled installation too: 403
+  `installation-not-approved` otherwise, even for an approved person.
+- Whoever installs the App joins the waitlist, even without signing in to the dashboard.
+- `GET /v1/bot/installations` → `{ "enabled": [1, 2] }`. The bot's sweeps skip every other installation.
+- Approving someone queues `sweep.labels`, which gives their repositories the review label.
+
 ## Pull request statuses
 
 After every dashboard comment save, the bot sends a summary of Lyzard's state on that pull request. The dashboard
@@ -308,12 +322,13 @@ Set `CODE_REVIEW_SCHEDULER=off` to disable the timers, for example in tests.
 | `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` | the GitHub App's OAuth client, for dashboard sign-in |
 | `GITHUB_APP_SLUG` | the install link (optional) |
 | `CODE_REVIEW_SESSION_SECRET` | encrypts GitHub tokens at rest and seals the OAuth state cookie |
+| `CODE_REVIEW_ADMIN_IDS` | numeric GitHub user ids, comma separated, of the admins who approve the waitlist |
 | `DASHBOARD_URL` | where sign-in redirects to, e.g. `https://app.agentbrujula.com` |
 | `API_PUBLIC_URL` | the OAuth callback base, e.g. `https://api.agentbrujula.com` |
 | `CODE_REVIEW_STELLAR_NETWORK`, `CODE_REVIEW_STELLAR_RPC_URL`, `CODE_REVIEW_STELLAR_CONTRACT_ID` | read-only report record checks, no secret (prefixed so they never clash with the marketplace's `STELLAR_*`) |
 
 A missing variable turns off only its routes, which answer 503 `not-configured`, and a warning is logged at
-startup.
+startup. Without `CODE_REVIEW_ADMIN_IDS` sign-in works but nobody can approve the waitlist.
 
 **Bot:** `BACKEND_URL` and `BOT_API_KEY`, plus the GitHub App id and key, `ANTHROPIC_API_KEY`, the Stellar writer
 secret and `LYZARD_STATE_SECRET`. See the bot's `.env.example`.
@@ -352,6 +367,13 @@ The routes are listed in `docs/ARCHITECTURE.md`. These are the details the dashb
   client address, trusting only Cloudflare's ranges through its realip module. `CF-Connecting-IP` and
   `X-Forwarded-For` are ignored because clients can set them.
 - **`WebUser`** `{ id, login, name, avatarUrl }`.
+- **Access.** Signing in puts a person on the waitlist; `CODE_REVIEW_ADMIN_IDS` are always approved.
+  - `GET /me` → `{ user, access: { status: "pending" | "approved" | "blocked", admin, pending } }`, open to everyone
+    signed in. `pending` is how many people are waiting, 0 for non-admins.
+  - Every other data route answers 403 `not-approved` unless the person is approved, checked on each request.
+  - Admins only (403 `forbidden` otherwise): `GET /access` → `{ people: AccessPerson[] }`, those waiting first, and
+    `POST /access/:userId` with `{ "status": "approved" | "blocked" }` → `{ status }` (404 for an unknown person,
+    409 `is-admin` for an admin).
 - **`WebRepo`** `{ installationId, owner, name, private, archived, description, defaultBranch, canWrite, htmlUrl }`.
   `canWrite` means admin, maintain or push permission.
 - **`GET /repos`** → `{ repos: WebRepo[], appSlug, installUrl }`. These are the repositories where the App is
@@ -363,18 +385,19 @@ The routes are listed in `docs/ARCHITECTURE.md`. These are the details the dashb
     plus `lyzard: PullStatus | null`;
   - `reports`: newest first, at most 30;
   - `maxContextChars`: 1 200 000, the default project budget.
-- **`POST /repos/:owner/:repo/pulls/:number/review`** → 202 `{ status: "queued" }`. Errors are 403 `no-write` and
-  404 `not-found`.
+- **`POST /repos/:owner/:repo/pulls/:number/review`** → 202 `{ status: "queued" }`. Errors are 403 `no-write` or
+  `installation-not-approved` and 404 `not-found`.
 - **`POST /repos/:owner/:repo/projects`** with `{ branch, language?: "en" | "es" }` → 202
   `{ reportId, status: "queued" | "running" }`.
   - `language` defaults to the first `Accept-Language` tag.
   - One project review runs per repository at a time: while one is queued or running, its report is returned
     instead.
-  - Errors are 400 `unknown-branch`, 403 `no-write` and 404 `not-found`.
+  - Errors are 400 `unknown-branch`, 403 `no-write` or `installation-not-approved` and 404 `not-found`.
 - **`GET /repos/:owner/:repo/reports/:id`** → `{ report: ProjectReport, anchor: "verified" | "mismatch" |
   "unrecorded" | null, fixes: ReportFix[] }` (fixes newest first). `null` means the report is unfinished or the ledger could not be read. Checks are cached
   for 5 min.
 - **`POST /repos/:owner/:repo/reports/:id/fixes`** with `{ findingId?: string }` → 202 `{ fix: ReportFix }`.
   - Without `findingId`, every finding of the report that no fix covers yet (see Report fixes).
-  - Errors are 403 `no-write`, 404 `not-found` and `unknown-finding`, 409 `report-not-done` and `nothing-to-fix`.
+  - Errors are 403 `no-write` or `installation-not-approved`, 404 `not-found` and `unknown-finding`,
+    409 `report-not-done` and `nothing-to-fix`.
 - **GitHub failures** other than 401 and 404 answer 502 `github-unavailable`.

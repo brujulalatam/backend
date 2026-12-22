@@ -470,15 +470,16 @@ describe('GET /api/execute-team/:task_id', () => {
       { handle: 'search-v2', capabilities: ['WEB_SEARCH'], rate_stroops: 500_000 },
       { handle: 'synth', capabilities: ['SYNTHESIS'], rate_stroops: 1_000_000 },
     ]);
-    const hire = await h.request('/api/hire-team', postJson({ task: 'X', capabilities: ['WEB_SEARCH', 'SYNTHESIS'], budget_xlm: 10 }));
+    const wallet = Keypair.random().publicKey();
+    const headers = { authorization: `Bearer ${h.bearer(wallet)}` };
+    const hire = await h.request('/api/hire-team', postJson({ task: 'X', capabilities: ['WEB_SEARCH', 'SYNTHESIS'], budget_xlm: 10 }, headers));
     expect(hire.ok).toBe(true);
     const { task_id: taskId } = (await hire.json()) as { task_id: string };
     // Without x402 there is no payer wallet; bind the task to one, as link-escrow would.
-    const wallet = Keypair.random().publicKey();
     await h.store.setWalletAddress(taskId, wallet);
     h.chain.http.on('POST', 'http://mcp.test/a2a', (_, init) => a2aReply({ texts: [`done: ${a2aText(init)}`] }));
 
-    const events = await sseEvents(await h.request(`/api/execute-team/${taskId}`, { headers: { authorization: `Bearer ${h.bearer(wallet)}` } }));
+    const events = await sseEvents(await h.request(`/api/execute-team/${taskId}`, { headers }));
     expect(pairs(events)).toEqual([
       ['log', 'Team execution started — 2 agents via A2A'],
       ['log', 'Round 1: 1 sub-tasks'],

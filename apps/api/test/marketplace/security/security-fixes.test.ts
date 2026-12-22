@@ -316,12 +316,11 @@ describe('3. A2A conversations are kept per wallet', () => {
     expect(String(send.mock.calls[3]?.[1]?.contextId)).toBe(`${aliceUpstream.split(':')[0]}:${String(fresh.context_id)}`);
   });
 
-  it('refuses a context_id from a caller without a wallet', async () => {
+  it('refuses a caller without a wallet', async () => {
     h = await createMarketplaceApp({ env: { X402_ENABLED: 'false' } });
     const send = vi.spyOn(h.app.get(McpClient), 'sendA2aMessage');
     const resp = await call(h, null, 'conv-1');
     expect(resp.status).toBe(401);
-    expect(await resp.json()).toEqual({ detail: 'context_id requires wallet authentication' });
     expect(send).not.toHaveBeenCalled();
   });
 });

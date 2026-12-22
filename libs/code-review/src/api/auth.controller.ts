@@ -1,5 +1,6 @@
 import { Body, Controller, Get, HttpCode, Inject, Logger, Post, Query, Req, Res, UseGuards } from '@nestjs/common';
 import { z } from 'zod';
+import { AccessStore } from '@/access/access.store';
 import type { CodeReviewConfig } from '@/config';
 import { type SessionKeys, deriveSessionKeys, hashToken, randomToken, safeEqual, seal, unseal } from '@/auth/crypto';
 import { RateLimiter } from '@/auth/rate-limit';
@@ -49,6 +50,7 @@ export class CodeReviewAuthController {
     @Inject(CODE_REVIEW_CONFIG) private readonly config: CodeReviewConfig,
     @Inject(WEB_GITHUB) private readonly github: WebGitHub | null,
     private readonly sessions: SessionsStore,
+    private readonly access: AccessStore,
   ) {
     this.keys = config.sessionSecret ? deriveSessionKeys(config.sessionSecret) : null;
     this.secure = config.publicUrl.startsWith('https:');
@@ -106,6 +108,8 @@ export class CodeReviewAuthController {
     try {
       const grant = await github.exchangeCode(code);
       const user = await github.user(grant.token);
+      // First sign-in: on the waitlist until an admin approves them.
+      await this.access.register(user);
       const ticket = await this.sessions.create(user, grant.token, sessionSeconds(grant.expiresIn), keys, oauth.nonceHash);
       const target = new URL(`${this.config.dashboardUrl}/code-review/auth/complete`);
       target.searchParams.set('ticket', ticket);

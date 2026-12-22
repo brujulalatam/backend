@@ -59,7 +59,7 @@ describe('hire latency guards', () => {
     vi.spyOn(h.app.get(EscrowClient), 'createEscrow').mockImplementation(slowCreateEscrow);
     vi.spyOn(h.app.get(ToolRegistry), 'submitClaimTask').mockImplementation(slowClaimTask);
     const start = performance.now();
-    const resp = await h.request('/api/hire', postJson(HIRE_BODY));
+    const resp = await h.request('/api/hire', postJson(HIRE_BODY, { authorization: `Bearer ${h.bearer(Keypair.random().publicKey())}` }));
     const elapsed = (performance.now() - start) / 1000;
     expect(resp.status).toBe(200);
     expect(elapsed).toBeLessThan(2.0);
@@ -71,7 +71,7 @@ describe('hire latency guards', () => {
     vi.spyOn(h.app.get(EscrowClient), 'createEscrow').mockImplementation(slowCreateEscrow);
     vi.spyOn(h.app.get(ToolRegistry), 'submitClaimTask').mockRejectedValue(new RuntimeError('RPC timeout'));
     const start = performance.now();
-    const resp = await h.request('/api/hire', postJson(HIRE_BODY));
+    const resp = await h.request('/api/hire', postJson(HIRE_BODY, { authorization: `Bearer ${h.bearer(Keypair.random().publicKey())}` }));
     const elapsed = (performance.now() - start) / 1000;
     expect(resp.ok, `Hire should succeed even when claim_task fails: ${await resp.clone().text()}`).toBe(true);
     // Faster since claim_task fails immediately (no 400 ms delay)
@@ -83,7 +83,7 @@ describe('hire latency guards', () => {
     vi.spyOn(h.app.get(Orchestrator), 'keypair').mockReturnValue(Keypair.random());
     vi.spyOn(h.app.get(EscrowClient), 'createEscrow').mockResolvedValue({ balanceId: 'bid', txHash: 'tx' });
     vi.spyOn(h.app.get(ToolRegistry), 'submitClaimTask').mockResolvedValue('hash');
-    const resp = await h.request('/api/hire', postJson(HIRE_BODY));
+    const resp = await h.request('/api/hire', postJson(HIRE_BODY, { authorization: `Bearer ${h.bearer(Keypair.random().publicKey())}` }));
     expect(resp.status).toBe(200);
     const data = (await resp.json()) as Record<string, unknown>;
     expect(data).toHaveProperty('task_id');
@@ -97,7 +97,7 @@ describe('hire latency guards', () => {
     const createEscrow = vi.spyOn(h.app.get(EscrowClient), 'createEscrow').mockResolvedValue({ balanceId: '', txHash: '' });
     const claim = vi.spyOn(h.app.get(ToolRegistry), 'submitClaimTask').mockResolvedValue('hash');
     const start = performance.now();
-    const resp = await h.request('/api/hire', postJson(HIRE_BODY));
+    const resp = await h.request('/api/hire', postJson(HIRE_BODY, { authorization: `Bearer ${h.bearer(Keypair.random().publicKey())}` }));
     const elapsed = (performance.now() - start) / 1000;
     expect(resp.status).toBe(200);
     expect(elapsed).toBeLessThan(0.5);

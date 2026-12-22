@@ -183,8 +183,13 @@ export const codeReviewMigrations: MigrationSet = {
           FROM code_review_sessions ORDER BY user_id, created_at DESC
           ON CONFLICT DO NOTHING;
         INSERT INTO code_review_installations (installation_id, account_login, trusted)
-          SELECT installation_id, COALESCE(max(split_part(repository, '/', 1)), ''), true
-          FROM code_review_deliveries WHERE installation_id IS NOT NULL GROUP BY installation_id
+          SELECT installation_id, COALESCE(max(login), ''), true FROM (
+            SELECT installation_id, split_part(repository, '/', 1) AS login FROM code_review_deliveries WHERE installation_id IS NOT NULL
+            UNION ALL
+            SELECT installation_id, owner FROM code_review_reports WHERE installation_id IS NOT NULL
+            UNION ALL
+            SELECT installation_id, NULL FROM code_review_fixes WHERE installation_id IS NOT NULL
+          ) seen GROUP BY installation_id
           ON CONFLICT DO NOTHING;
       `,
     },

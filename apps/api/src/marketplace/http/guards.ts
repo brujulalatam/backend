@@ -70,6 +70,7 @@ export class X402Guard implements CanActivate {
     // verified (the 402 quote, without a signature, stays open to anyone).
     const callerWallet = this.x402.enabled && signature ? await this.auth.authenticate(req) : null;
     if (callerWallet !== null) await requireApproved(this.access, callerWallet);
+    else if (!this.x402.enabled) await requireApproved(this.access, await this.auth.authenticate(req));
     const escrow = options.escrow;
     const payment = await this.x402.gate(signature, options.price, payTo, estimate, {
       callerWallet,

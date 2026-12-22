@@ -108,9 +108,10 @@ describe('bad payments', () => {
 });
 
 describe('feature flag', () => {
-  it('X402_ENABLED=false makes the gate transparent', async () => {
+  it('X402_ENABLED=false charges nothing, and still needs an approved wallet', async () => {
     p = await createPaidApp({ X402_ENABLED: 'false' });
-    const res = await p.request('/paid');
+    expect((await p.request('/paid')).status).toBe(401);
+    const res = await p.request('/paid', { headers: { authorization: `Bearer ${p.bearer(Keypair.random().publicKey())}` } });
     expect(res.status).toBe(200);
   });
 });

@@ -40,6 +40,16 @@ describe('a wallet nobody approved', () => {
     }
     expect(gate).not.toHaveBeenCalled();
   });
+
+  it('is refused with payments turned off too', async () => {
+    h = await createMarketplaceApp({ env: { X402_ENABLED: 'false' } });
+    h.access.refused.add(wallet);
+    const headers = { authorization: `Bearer ${h.bearer(wallet)}` };
+    for (const path of ['/api/hire', '/api/hire-team', '/api/debate', '/api/execute-a2a']) {
+      expect([path, (await h.request(path, postJson({}, headers))).status]).toEqual([path, 403]);
+      expect([path, (await h.request(path, postJson({}))).status]).toEqual([path, 401]);
+    }
+  });
 });
 
 describe('POST /api/access/wallet', () => {

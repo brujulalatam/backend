@@ -3,7 +3,8 @@ import { CodeReviewAuthController, OAUTH_COOKIE } from '@/api/auth.controller';
 import { deriveSessionKeys, hashToken, randomToken, seal, unseal } from '@/auth/crypto';
 import type { AccessStore } from '@/access/access.store';
 import type { RedeemOutcome, SessionsStore } from '@/auth/sessions.store';
-import type { WebGitHub } from '@/github/web-github';
+import type { GrantsStore } from '@/auth/grants.store';
+import type { TokenGrant, WebGitHub } from '@/github/web-github';
 import { type ApiResponse, clientIp } from '@/http';
 import type { WebUser } from '@/types';
 import { errorOf, fakeRequest, testConfig } from '@test/helpers';
@@ -34,7 +35,8 @@ function setup(outcome: RedeemOutcome = { status: 'unknown' }) {
   const registered: string[] = [];
   const github: WebGitHub = {
     authorizeUrl: (state) => `https://github.com/login/oauth/authorize?state=${state}`,
-    exchangeCode: async () => ({ token: 'ghu_x', expiresIn: 28_800 }),
+    exchangeCode: async () => ({ token: 'ghu_x', expiresIn: 28_800, refreshToken: 'ghr_x', refreshExpiresIn: 15_000_000 }),
+    refresh: async () => ({ token: 'ghu_y', expiresIn: 28_800 }),
     user: async () => user,
     repositories: async () => [],
     branches: async () => [],
@@ -45,7 +47,9 @@ function setup(outcome: RedeemOutcome = { status: 'unknown' }) {
     redeem: async (ticket: string, nonce: string) => (redeemed.push({ ticket, nonce }), outcome),
   } as unknown as SessionsStore;
   const access = { register: async (person: WebUser) => void registered.push(person.login) } as unknown as AccessStore;
-  return { controller: new CodeReviewAuthController(config, github, sessions, access), created, redeemed, registered };
+  const granted: string[] = [];
+  const grants = { save: async (person: WebUser, grant: TokenGrant) => void granted.push(`${person.login}:${grant.refreshToken}`) } as unknown as GrantsStore;
+  return { controller: new CodeReviewAuthController(config, github, sessions, access, grants), created, redeemed, registered, granted };
 }
 
 const asResponse = (response: FakeResponse) => response as unknown as ApiResponse;
@@ -75,7 +79,7 @@ describe('sign-in nonce (login CSRF)', () => {
   });
 
   it('stores the nonce hash with the ticket', async () => {
-    const { controller, created, registered } = setup();
+    const { controller, created, registered, granted } = setup();
     const nonce = randomToken(32);
     const start = new FakeResponse();
     controller.start('/code-review', nonce, fakeRequest(), asResponse(start));
@@ -84,6 +88,7 @@ describe('sign-in nonce (login CSRF)', () => {
     await controller.callback('code-1', state, fakeRequest({ cookie: `${OAUTH_COOKIE}=${start.cookie()}` }), asResponse(callback));
     expect(created).toEqual([{ nonceHash: hashToken(nonce) }]);
     expect(registered).toEqual(['ana']);
+    expect(granted).toEqual(['ana:ghr_x']);
     const target = new URL(callback.redirected!.url);
     expect(target.pathname).toBe('/code-review/auth/complete');
     expect(target.searchParams.get('ticket')).toBe('ticket-1');

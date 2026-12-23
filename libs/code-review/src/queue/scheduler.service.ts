@@ -1,6 +1,7 @@
 import { Inject, Injectable, Logger, type OnApplicationBootstrap, type OnApplicationShutdown } from '@nestjs/common';
 import { PG_POOL } from '@brujula/database';
 import type { Pool } from 'pg';
+import { GrantsStore } from '@/auth/grants.store';
 import { SessionsStore } from '@/auth/sessions.store';
 import { StateStore } from '@/bot/state.store';
 import { QueueService } from '@/queue/queue.service';
@@ -31,6 +32,7 @@ export class SchedulerService implements OnApplicationBootstrap, OnApplicationSh
     private readonly deliveries: DeliveriesStore,
     private readonly sessions: SessionsStore,
     private readonly state: StateStore,
+    private readonly grants: GrantsStore,
   ) {}
 
   onApplicationBootstrap(): void {
@@ -60,7 +62,7 @@ export class SchedulerService implements OnApplicationBootstrap, OnApplicationSh
         if (await this.claim(schedule.name, schedule.everyMs)) await this.queue.enqueue({ ...schedule.job, payload: { ...schedule.job.payload } });
       }
       if (await this.claim(PRUNE.name, PRUNE.everyMs)) {
-        await Promise.all([this.queue.prune(), this.deliveries.prune(), this.sessions.prune(), this.state.prune()]);
+        await Promise.all([this.queue.prune(), this.deliveries.prune(), this.sessions.prune(), this.grants.prune(), this.state.prune()]);
       }
     } catch (error) {
       this.logger.warn(`scheduled work failed: ${(error as Error).message}`);

@@ -7,6 +7,7 @@ import { AnchorService } from '@/api/anchor.service';
 import { CodeReviewAuthController, CALLBACK_PATH } from '@/api/auth.controller';
 import { CodeReviewController } from '@/api/code-review.controller';
 import { RepositoriesService } from '@/api/repositories.service';
+import { GrantsStore } from '@/auth/grants.store';
 import { SessionGuard } from '@/auth/session.guard';
 import { SessionsStore } from '@/auth/sessions.store';
 import { BotAuthGuard } from '@/bot/bot-auth.guard';
@@ -51,6 +52,7 @@ import { GitHubWebhooksController } from '@/webhooks/webhooks.controller';
     FixesStore,
     StateStore,
     SessionsStore,
+    GrantsStore,
     SessionGuard,
     AccessStore,
     AccessService,

@@ -1,15 +1,20 @@
-import { Body, Controller, Get, HttpCode, Param, Post, Put, Query, Req, Res, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, HttpCode, Inject, Param, Post, Put, Query, Req, Res, UseGuards } from '@nestjs/common';
 import { z } from 'zod';
 import { AccessStore } from '@/access/access.store';
+import { type SessionKeys, deriveSessionKeys } from '@/auth/crypto';
+import { GrantsStore, type UserToken } from '@/auth/grants.store';
 import { BotAuthGuard } from '@/bot/bot-auth.guard';
 import { StateStore } from '@/bot/state.store';
-import { ApiError, notFound } from '@/errors';
+import type { CodeReviewConfig } from '@/config';
+import { ApiError, notConfigured, notFound } from '@/errors';
+import type { WebGitHub } from '@/github/web-github';
 import type { ApiRequest, ApiResponse } from '@/http';
 import { waitForJob } from '@/queue/long-poll';
 import { QueueService } from '@/queue/queue.service';
 import { FIX_ID, FixesStore } from '@/reports/fixes.store';
 import { REPORT_ID } from '@/reports/report';
 import { ReportsStore } from '@/reports/reports.store';
+import { CODE_REVIEW_CONFIG, WEB_GITHUB } from '@/tokens';
 import type { ProjectReport, PullStatus, ReportFix } from '@/types';
 import { parse } from '@/validation';
 
@@ -96,6 +101,11 @@ function jobId(id: string): string {
   return id;
 }
 
+function userId(id: string): string {
+  if (!/^[1-9]\d{0,14}$/.test(id)) throw notFound();
+  return id;
+}
+
 const leaseLost = () => new ApiError(409, 'lease-lost');
 
 /**
@@ -105,13 +115,34 @@ const leaseLost = () => new ApiError(409, 'lease-lost');
 @Controller('v1/bot')
 @UseGuards(BotAuthGuard)
 export class BotController {
+  private readonly keys: SessionKeys | null;
+
   constructor(
+    @Inject(CODE_REVIEW_CONFIG) config: CodeReviewConfig,
+    @Inject(WEB_GITHUB) private readonly github: WebGitHub | null,
+    private readonly grants: GrantsStore,
     private readonly queue: QueueService,
     private readonly reports: ReportsStore,
     private readonly fixes: FixesStore,
     private readonly state: StateStore,
     private readonly access: AccessStore,
-  ) {}
+  ) {
+    this.keys = config.sessionSecret ? deriveSessionKeys(config.sessionSecret) : null;
+  }
+
+  /**
+   * The GitHub token of a person who signed in to the dashboard, by numeric id, for the pull request they
+   * just asked Lyzard to open. 404 `not-authorized` when there is none: the bot opens it as itself then.
+   */
+  @Post('users/:id/token')
+  @HttpCode(200)
+  async userToken(@Param('id') id: string, @Res({ passthrough: true }) response: ApiResponse): Promise<UserToken> {
+    if (!this.github || !this.keys) throw notConfigured();
+    response.setHeader('cache-control', 'no-store');
+    const granted = await this.grants.token(Number(userId(id)), this.github, this.keys);
+    if (!granted) throw new ApiError(404, 'not-authorized');
+    return granted;
+  }
 
   /** The installations Lyzard works for; the bot's sweeps skip every other one. */
   @Get('installations')

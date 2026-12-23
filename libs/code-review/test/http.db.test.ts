@@ -51,8 +51,8 @@ describe.skipIf(!TEST_DATABASE_URL)('HTTP routes (Postgres)', () => {
 
   it('gives a person\'s token to the bot only', async () => {
     expect((await bot('/v1/bot/users/7/token', {}, 'wrong-key-0123456789')).status).toBe(401);
-    // Without an OAuth client the route is off (503); with one, user 7 has no grant (404). Either way, no token.
-    expect([404, 503]).toContain((await bot('/v1/bot/users/7/token', {})).status);
+    // Without an OAuth client the route is off (503), so the test asserts that configured behavior.
+    expect((await bot('/v1/bot/users/7/token', {})).status).toBe(503);
   });
 
   it('turns a signed webhook into a job the bot leases and completes', async () => {

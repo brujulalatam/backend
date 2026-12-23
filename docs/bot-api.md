@@ -115,6 +115,7 @@ A job has this shape:
 | `pr.mention` | bot | PR | `{ installationId, pr, mention: { kind, commentId, author, request, path?, line?, diffHunk?, inReplyTo? } }` |
 | `pr.actions` | bot | PR | `{ installationId, pr, actionIds, requestedBy }` |
 | `pr.ci` | bot | PR / `ci`, debounced 30 s | `{ installationId, pr }` |
+| `pr.release` | bot | PR / `release:<owner/repo>@<tag>`, delayed 1 to 5 min between looks | `{ installationId, pr, watch: { groupId, release: { name, url, owner, repo, tag, from }, pull: { number, headSha } \| null, author, polls, deadline, handedOff } }` |
 | `repo.branch-cleanup` | bot | `owner/repo#branches` / `delete:<branch>` | `{ installationId, repo: { owner, repo }, defaultBranch, branch: { headRef, headSha, baseRef } }` |
 | `repo.project` | backend (dashboard) | `project:owner/repo`, `maxAttempts: 1` | `{ installationId, reportId }` |
 | `repo.fix` | backend (dashboard) | `fix:owner/repo`, `maxAttempts: 1` | `{ installationId, fixId }` |

@@ -26,6 +26,9 @@ describe.skipIf(!TEST_DATABASE_URL)('HTTP routes (Postgres)', () => {
       CODE_REVIEW_SESSION_SECRET: 'session-secret-0123456789',
       CODE_REVIEW_SCHEDULER: 'off',
     });
+    // No OAuth client, whatever the machine's environment says: the user token route must answer 503.
+    delete process.env.GITHUB_CLIENT_ID;
+    delete process.env.GITHUB_CLIENT_SECRET;
     const url = new URL(TEST_DATABASE_URL);
     url.searchParams.set('options', `-c search_path=${schema}`);
     @Module({ imports: [DatabaseModule.forRoot({ url: url.toString() }), CodeReviewModule] })

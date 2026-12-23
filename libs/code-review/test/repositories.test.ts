@@ -62,6 +62,7 @@ function setup(repos: WebRepo[], options: { fail?: number; report?: ProjectRepor
   const github: WebGitHub = {
     authorizeUrl: () => '',
     exchangeCode: async () => ({ token: '', expiresIn: null }),
+    refresh: async () => ({ token: '', expiresIn: null }),
     user: async () => session.user,
     repositories: async () => {
       if (options.fail) throw new GitHubStatusError(options.fail, '/user/installations');
@@ -287,6 +288,20 @@ describe('GitHubWeb', () => {
     const error = await github.pullRequests('ghu_token', { owner: 'acme', name: 'missing' } as WebRepo).catch((e: unknown) => e);
     expect(error).toBeInstanceOf(GitHubStatusError);
     expect((error as GitHubStatusError).status).toBe(404);
+  });
+
+  it('renews a token, and tells a refusal from an outage', async () => {
+    const sent: unknown[] = [];
+    const answering = (status: number, body: unknown) =>
+      new GitHubWeb('Iv1.client', 'secret', 'https://api.example/cb', (async (_url: string | URL, init?: RequestInit) => {
+        sent.push(JSON.parse(String(init?.body)));
+        return new Response(JSON.stringify(body), { status });
+      }) as typeof fetch);
+    const grant = { access_token: 'ghu_2', expires_in: 28_800, refresh_token: 'ghr_2', refresh_token_expires_in: 15_897_600 };
+    expect(await answering(200, grant).refresh('ghr_1')).toEqual({ token: 'ghu_2', expiresIn: 28_800, refreshToken: 'ghr_2', refreshExpiresIn: 15_897_600 });
+    expect(sent[0]).toEqual({ client_id: 'Iv1.client', client_secret: 'secret', grant_type: 'refresh_token', refresh_token: 'ghr_1' });
+    await expect(answering(200, { error: 'bad_refresh_token' }).refresh('ghr_1')).rejects.toMatchObject({ refused: true });
+    await expect(answering(502, {}).refresh('ghr_1')).rejects.toMatchObject({ refused: false });
   });
 
   it('builds the authorize URL with the backend callback', () => {

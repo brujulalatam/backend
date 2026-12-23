@@ -264,6 +264,18 @@ The GitHub App is public, so anyone can install it, but Lyzard only works for pe
 - `GET /v1/bot/installations` → `{ "enabled": [1, 2] }`. The bot's sweeps skip every other installation.
 - Approving someone queues `sweep.labels`, which gives their repositories the review label.
 
+## Acting as a person: `POST /v1/bot/users/:id/token`
+
+Lyzard opens the pull request a person asked for (an option they ticked) as that person. `:id` is their numeric
+GitHub id. Answers 200 `{ "token", "login" }`, or 404 `not-authorized` when they never signed in to the dashboard,
+are blocked, or revoked the App in their GitHub settings: the bot then opens the pull request as itself.
+
+- Signing in to the dashboard stores the grant (`code_review_grants`), encrypted like the session's token and kept
+  after the session ends. GitHub limits it to what both the person and the App may do.
+- Tokens expire after 8 h. One with less than 10 minutes left is renewed with its refresh token (6 months, good
+  once), with the row locked. Only GitHub's refusal deletes the grant; an outage answers 5xx.
+- The bot must only use it for a request that person just made, and never write it to a log.
+
 ## Pull request statuses
 
 After every dashboard comment save, the bot sends a summary of Lyzard's state on that pull request. The dashboard
@@ -306,7 +318,7 @@ Each schedule is claimed in `code_review_schedule`, so only one API process acts
 - every hour, delete:
   - done and superseded jobs older than 7 days, and dead jobs older than 30 days;
   - deliveries older than 30 days and dedupe keys older than 7 days;
-  - expired sessions and tickets;
+  - expired sessions, tickets and grants;
   - workers not seen in 7 days, spend older than 90 days, and pull statuses older than 180 days.
 
 Set `CODE_REVIEW_SCHEDULER=off` to disable the timers, for example in tests.

@@ -4,6 +4,7 @@ import { AccessStore } from '@/access/access.store';
 import type { CodeReviewConfig } from '@/config';
 import { type SessionKeys, deriveSessionKeys, hashToken, randomToken, safeEqual, seal, unseal } from '@/auth/crypto';
 import { RateLimiter } from '@/auth/rate-limit';
+import { GrantsStore } from '@/auth/grants.store';
 import { safeReturnTo } from '@/auth/return-to';
 import { SessionGuard } from '@/auth/session.guard';
 import { type RedeemedTicket, SessionsStore, sessionSeconds } from '@/auth/sessions.store';
@@ -51,6 +52,7 @@ export class CodeReviewAuthController {
     @Inject(WEB_GITHUB) private readonly github: WebGitHub | null,
     private readonly sessions: SessionsStore,
     private readonly access: AccessStore,
+    private readonly grants: GrantsStore,
   ) {
     this.keys = config.sessionSecret ? deriveSessionKeys(config.sessionSecret) : null;
     this.secure = config.publicUrl.startsWith('https:');
@@ -110,6 +112,8 @@ export class CodeReviewAuthController {
       const user = await github.user(grant.token);
       // First sign-in: on the waitlist until an admin approves them.
       await this.access.register(user);
+      // Lets Lyzard open the pull requests this person asks for as them, also after this session ends.
+      await this.grants.save(user, grant, keys);
       const ticket = await this.sessions.create(user, grant.token, sessionSeconds(grant.expiresIn), keys, oauth.nonceHash);
       const target = new URL(`${this.config.dashboardUrl}/code-review/auth/complete`);
       target.searchParams.set('ticket', ticket);

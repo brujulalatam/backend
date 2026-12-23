@@ -49,6 +49,12 @@ describe.skipIf(!TEST_DATABASE_URL)('HTTP routes (Postgres)', () => {
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     });
 
+  it('gives a person\'s token to the bot only', async () => {
+    expect((await bot('/v1/bot/users/7/token', {}, 'wrong-key-0123456789')).status).toBe(401);
+    // This app has no OAuth client: the bot opens pull requests as itself.
+    expect((await bot('/v1/bot/users/7/token', {})).status).toBe(503);
+  });
+
   it('turns a signed webhook into a job the bot leases and completes', async () => {
     const payload = JSON.stringify({ action: 'opened', number: 1, repository: { full_name: 'acme/app' }, installation: { id: 42 } });
     const send = () =>

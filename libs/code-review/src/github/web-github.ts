@@ -4,12 +4,17 @@ export interface TokenGrant {
   token: string;
   /** Seconds until the token expires, when GitHub says. */
   expiresIn: number | null;
+  /** Renews the token once; only when the App's user tokens expire. */
+  refreshToken?: string | null;
+  refreshExpiresIn?: number | null;
 }
 
 /** GitHub as the signed-in user sees it. The real one is `GitHubWeb`; tests use a fake. */
 export interface WebGitHub {
   authorizeUrl(state: string): string;
   exchangeCode(code: string): Promise<TokenGrant>;
+  /** Trades a refresh token (good once) for a new grant. */
+  refresh(refreshToken: string): Promise<TokenGrant>;
   user(token: string): Promise<WebUser>;
   /** Repositories where the App is installed and the user has access, with the user's permission. */
   repositories(token: string): Promise<WebRepo[]>;
@@ -17,8 +22,15 @@ export interface WebGitHub {
   pullRequests(token: string, repo: WebRepo): Promise<WebPull[]>;
 }
 
-/** GitHub refused the OAuth code. */
-export class OAuthError extends Error {}
+/** GitHub gave no token: it `refused` the code or refresh token, or it could not answer. */
+export class OAuthError extends Error {
+  constructor(
+    message: string,
+    readonly refused = false,
+  ) {
+    super(message);
+  }
+}
 
 /** GitHub answered with an error status (401 means the user's token expired or was revoked). */
 export class GitHubStatusError extends Error {
@@ -29,6 +41,9 @@ export class GitHubStatusError extends Error {
     super(`GitHub answered ${status} for ${path}`);
   }
 }
+
+/** Errors that mean the code or refresh token itself is no good, not that GitHub or our settings are. */
+const REFUSALS = new Set(['bad_verification_code', 'bad_refresh_token', 'unverified_user_email']);
 
 const API = 'https://api.github.com';
 const REPOSITORY_CACHE_MS = 60_000;
@@ -82,16 +97,35 @@ export class GitHubWeb implements WebGitHub {
     return url.toString();
   }
 
-  async exchangeCode(code: string): Promise<TokenGrant> {
+  exchangeCode(code: string): Promise<TokenGrant> {
+    return this.grant({ code, redirect_uri: this.callbackUrl });
+  }
+
+  refresh(refreshToken: string): Promise<TokenGrant> {
+    return this.grant({ grant_type: 'refresh_token', refresh_token: refreshToken });
+  }
+
+  private async grant(params: Record<string, string>): Promise<TokenGrant> {
     const response = await this.fetcher('https://github.com/login/oauth/access_token', {
       method: 'POST',
       headers: { accept: 'application/json', 'content-type': 'application/json' },
-      body: JSON.stringify({ client_id: this.clientId, client_secret: this.clientSecret, code, redirect_uri: this.callbackUrl }),
+      body: JSON.stringify({ client_id: this.clientId, client_secret: this.clientSecret, ...params }),
       signal: AbortSignal.timeout(15_000),
     });
-    const data = (await response.json().catch(() => ({}))) as { access_token?: string; expires_in?: number; error?: string };
-    if (!response.ok || !data.access_token) throw new OAuthError(data.error ?? `GitHub answered ${response.status}`);
-    return { token: data.access_token, expiresIn: typeof data.expires_in === 'number' ? data.expires_in : null };
+    const data = (await response.json().catch(() => ({}))) as {
+      access_token?: string;
+      expires_in?: number;
+      refresh_token?: string;
+      refresh_token_expires_in?: number;
+      error?: string;
+    };
+    if (!response.ok || !data.access_token) throw new OAuthError(data.error ?? `GitHub answered ${response.status}`, REFUSALS.has(data.error ?? ''));
+    return {
+      token: data.access_token,
+      expiresIn: typeof data.expires_in === 'number' ? data.expires_in : null,
+      refreshToken: data.refresh_token ?? null,
+      refreshExpiresIn: typeof data.refresh_token_expires_in === 'number' ? data.refresh_token_expires_in : null,
+    };
   }
 
   async user(token: string): Promise<WebUser> {

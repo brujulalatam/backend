@@ -199,5 +199,20 @@ export const codeReviewMigrations: MigrationSet = {
           ON CONFLICT DO NOTHING;
       `,
     },
+    {
+      // What lets Lyzard open a pull request as the person who asked for it (src/auth/grants.store.ts).
+      name: '0005_user_grants',
+      sql: `
+        CREATE TABLE IF NOT EXISTS code_review_grants (
+          user_id BIGINT PRIMARY KEY,
+          login TEXT NOT NULL,
+          token_enc TEXT NOT NULL,
+          refresh_enc TEXT,
+          expires_at TIMESTAMPTZ,
+          refresh_expires_at TIMESTAMPTZ,
+          updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+        );
+      `,
+    },
   ],
 };

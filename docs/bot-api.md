@@ -268,7 +268,9 @@ The GitHub App is public, so anyone can install it, but Lyzard only works for pe
 
 Lyzard opens the pull request a person asked for (an option they ticked) as that person. `:id` is their numeric
 GitHub id. Answers 200 `{ "token", "login" }`, or 404 `not-authorized` when they never signed in to the dashboard,
-are blocked, or revoked the App in their GitHub settings: the bot then opens the pull request as itself.
+are blocked, or GitHub refused to renew their grant (for example because they revoked the App): the bot then opens
+the pull request as itself. A token that has not expired yet is returned without asking GitHub, so it may already be
+revoked: when GitHub answers 401 with it, the bot opens the pull request as itself too.
 
 - Signing in to the dashboard stores the grant (`code_review_grants`), encrypted like the session's token and kept
   after the session ends. GitHub limits it to what both the person and the App may do.

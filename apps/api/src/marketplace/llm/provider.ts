@@ -40,19 +40,13 @@ export async function chatCompletion(
   options: { fetch?: Fetch; timeoutSeconds?: number } = {},
 ): Promise<string | null> {
   const http = options.fetch ?? globalThis.fetch;
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), (options.timeoutSeconds ?? 600) * 1000);
-  try {
-    const resp = await http(`${provider.baseUrl.replace(/\/+$/, '')}/chat/completions`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${provider.apiKey}` },
-      body: JSON.stringify(body),
-      signal: controller.signal,
-    });
-    if (resp.status < 200 || resp.status >= 300) throw new Error(`LLM provider answered ${resp.status}`);
-    const data = (await resp.json()) as { choices?: { message?: { content?: string | null } }[] };
-    return data.choices?.[0]?.message?.content ?? null;
-  } finally {
-    clearTimeout(timer);
-  }
+  const resp = await http(`${provider.baseUrl.replace(/\/+$/, '')}/chat/completions`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${provider.apiKey}` },
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout((options.timeoutSeconds ?? 600) * 1000),
+  });
+  if (resp.status < 200 || resp.status >= 300) throw new Error(`LLM provider answered ${resp.status}`);
+  const data = (await resp.json()) as { choices?: { message?: { content?: string | null } }[] };
+  return data.choices?.[0]?.message?.content ?? null;
 }

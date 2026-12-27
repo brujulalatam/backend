@@ -66,55 +66,23 @@ review window by an unrelated account, a team of three paid in one call, a mutua
 refused as arbiter, a submit signed by the wrong key) and writes the transactions to
 [`contracts/deployments/e2e-testnet-report.json`](../contracts/deployments/e2e-testnet-report.json).
 
-## The API (`/api/v2`)
+## The API
 
 The API builds unsigned transactions, relays signed ones and serves what it indexed. It never signs for a client,
-an agent owner or an arbiter. Every `build` answer holds `{ unsigned_xdr, contract_id, function, source,
-network_passphrase, other_signers }` (plus route-specific fields such as `task_id`): the wallet signs `unsigned_xdr`
-(and the auth entries of `other_signers`, when there are any) and the dashboard sends it to `POST /api/v2/tx` or to any Stellar RPC.
+an agent owner or an arbiter. The addresses are in [`API_V2.md`](API_V2.md):
 
-| Route | Auth | Purpose |
-|---|---|---|
-| `GET /api/v2/config` | public | Network, public RPC URL (`PUBLIC_STELLAR_RPC_URL`, never `STELLAR_RPC_URL`), contract ids, token, pinned wasm hashes, explorer links. |
-| `GET /api/v2/agents`, `GET /api/v2/agents/:handle` | public | Agents and reputation, read from the registry. |
-| `POST /api/v2/agents/build` | public | `{action: register \| update \| set_active, handle, owner, profile?, active?}` → a transaction for the owner's wallet. |
-| `POST /api/v2/escrows/build-create` | approved wallet | `{task, shares: [{handle, amount_usdc}], arbiter, deadline_seconds?, review_window_seconds?}` → a new task id and the funding transaction for the signed-in wallet. The task text is kept to run the work once the escrow is funded. |
-| `POST /api/v2/escrows/:task_id/build` | public | `{action, source, client_amount_usdc?, reason?, recipient?}` for `approve`, `settle_team`, `reject`, `settle_mutual`, `arbitrate`, `refund_expired`, `release_after_review`, `split_after_arbitration_timeout`, `claim`, `extend_ttl`. Checks that `source` may sign it (client, arbiter or anyone). |
-| `POST /api/v2/tx` | public | `{signed_xdr}`: relays a signed call to the v2 escrow or registry, and nothing else. Returns the hash, status, result and explorer link. |
-| `GET /api/v2/escrows?client=&status=&limit=` | public | Escrows as indexed from events, newest first (`limit` up to 100). |
-| `GET /api/v2/escrows/:task_id` | public | The escrow read from the contract, its indexed state, its events and its deliveries. |
-| `POST /api/v2/escrows/:task_id/execute` | approved wallet (the client) | Runs a funded escrow's work (SSE): each agent's pod does the task, the API packages the delivery and submits its evidence hash with that agent's delivery key. |
-| `GET /api/v2/escrows/:task_id/evidence/:handle` | public | The evidence document and its verification against the chain. |
-| `GET /api/v2/escrows/:task_id/evidence/:handle/zip` | wallet (the client) | The delivered ZIP. |
-| `POST /api/v2/evidence/verify` | public | `{task_id, handle, document, zip_base64?}` → every check of [the format](EVIDENCE_FORMAT.md#verifying). |
+- `/agents`: the registry. Publishing or changing an agent answers a transaction for the wallet of its owner.
+- `/escrows`: agreeing on one, its transactions, running its work, its evidence.
+- `/transactions`: sends a signed call to the escrow or the registry, and to nothing else.
+- `/verifications` and `/escrows/:task_id/evidence/:agent/verifications`: every check of
+  [the format](EVIDENCE_FORMAT.md#verifying), for anybody.
 
-"wallet" is the session JWT (`Authorization: Bearer`) from SEP-53 sign-in, below; "approved" also needs the wallet
-linked to a person on the approved list (docs/ARCHITECTURE.md, Contract A).
+A prepared transaction comes as `{ unsigned_xdr, contract_id, function, source, network_passphrase, other_signers }`.
+The wallet signs `unsigned_xdr` (and the auth entries of `other_signers`, when there are any), and it is sent to
+`POST /api/v2/transactions` or to any Stellar RPC.
 
-### Wallet sign-in (SEP-53)
-
-1. `GET /api/auth/sep53-challenge?public_key=G...&audience=https://app.agentbrujula.com` (the audience defaults to
-   the request's `Origin` and must be one of `AUTH_AUDIENCES`). The answer holds `message`:
-
-   ```
-   app.agentbrujula.com wants you to sign in with your Stellar account:
-   G...
-
-   Audience: https://app.agentbrujula.com
-   Network: testnet
-   Nonce: <64 hex>
-   Issued At: 2026-12-20T00:00:00Z
-   Expiration Time: 2026-12-20T00:05:00Z
-   ```
-
-2. The wallet signs it with SEP-53 `signMessage` (Stellar Wallets Kit), which signs
-   `SHA-256("Stellar Signed Message:\n" + message)`.
-3. `POST /api/auth/session` with `{publicKey, message, signature}` (signature in base64) returns the session JWT.
-
-The nonce carries its own MAC, so the server stores no challenge before sign-in, and it is claimed once: a message
-signs in one time, within five minutes, for the audience and network it names. No password and no account record
-are involved. The older challenge flows stay available while `LEGACY_WALLET_CHALLENGES=true` and answer 410 once
-it is `false`.
+Wallets sign in with SEP-53: [`API_V2.md`](API_V2.md#signing-in-with-a-wallet). The nonce carries its own MAC, so the
+server stores nothing before the sign-in. No password and no account record are involved.
 
 ### x402
 
@@ -139,9 +107,7 @@ asset named USDC. x402 on mainnet refuses to start in this release.
 
 ## Migration from v1
 
-- `LEGACY_ORCHESTRATOR_SETTLEMENT` (default `false`): while `true`, the v1 hire, team and A2A routes keep settling,
-  refunding and attesting with the orchestrator key. Turn it on in production only until the dashboard moves to v2
-  and the open v1 escrows have closed; with it off, the orchestrator key settles nothing.
-- `LEGACY_WALLET_CHALLENGES` (default `true`): the v1 sign-in challenges. Turn it off once the dashboard signs in
-  with SEP-53.
+- `LEGACY_ORCHESTRATOR_SETTLEMENT` (default `false`): while `true`, hires, teams and messages keep settling, refunding and
+  attesting with the orchestrator key. Keep it on in production only until the open escrows of the first contract have
+  closed; with it off, the orchestrator key settles nothing.
 - The REP asset is retired: reputation lives in tool-registry-v2. The v1 contracts stay deployed and immutable.

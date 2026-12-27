@@ -1,3 +1,4 @@
+import { attempt } from '@brujula/http';
 import { createHash } from 'node:crypto';
 import { crc32 } from 'node:zlib';
 import { compareCodePoints, pyJsonDumps } from '@/marketplace/common/py';
@@ -220,19 +221,13 @@ export function verifyEvidence(
       passed: zipHash === deliverable.sha256,
       detail: `ZIP sha256 ${zipHash}, document says ${String(deliverable.sha256)}`,
     });
-    try {
-      const listed = new Map((deliverable.files ?? []).map((file) => [file.path, file.sha256]));
-      const entries = readDeliverableZip(zip);
-      const matches =
-        entries.length === listed.size && entries.every((entry) => listed.get(entry.path) === sha256(entry.content));
-      checks.push({
-        name: 'files_match_document',
-        passed: matches,
-        detail: `${entries.length} files in the ZIP, ${listed.size} listed`,
-      });
-    } catch (error) {
-      checks.push({ name: 'files_match_document', passed: false, detail: (error as Error).message });
-    }
+    const listed = new Map((deliverable.files ?? []).map((file) => [file.path, file.sha256]));
+    const entries = attempt(() => readDeliverableZip(zip));
+    checks.push({
+      name: 'files_match_document',
+      passed: entries?.length === listed.size && entries.every((entry) => listed.get(entry.path) === sha256(entry.content)),
+      detail: entries ? `${entries.length} files in the ZIP, ${listed.size} listed` : 'the ZIP cannot be read',
+    });
   }
   return { valid: checks.every((check) => check.passed), checks };
 }

@@ -1,4 +1,5 @@
 import { createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
+import { parseJson } from '@brujula/http';
 
 /**
  * Session JWTs: HS256, claims `sub` (Stellar address), `iat`, `exp`, `jti`.
@@ -17,13 +18,17 @@ const KNOWN_WEAK_SECRETS = new Set([
 
 type Env = Record<string, string | undefined>;
 
-export class SessionTokenError extends Error {
-  constructor(
-    message: string,
-    readonly expired = false,
-  ) {
-    super(message);
-  }
+/** Why a token is not accepted. Only an expired one can be renewed. */
+export interface TokenProblem {
+  problem: 'invalid' | 'expired';
+  reason: string;
+}
+
+const invalid = (reason: string): TokenProblem => ({ problem: 'invalid', reason });
+const expired = (reason: string): TokenProblem => ({ problem: 'expired', reason });
+
+export function isProblem(value: object): value is TokenProblem {
+  return 'problem' in value;
 }
 
 function looksLikeTestnet(env: Env): boolean {
@@ -57,9 +62,10 @@ function b64url(data: Buffer | string): string {
   return Buffer.from(data).toString('base64url');
 }
 
-function fromB64url(segment: string): Buffer {
-  if (!/^[A-Za-z0-9_-]*$/.test(segment)) throw new SessionTokenError('Invalid token segment encoding');
-  return Buffer.from(segment, 'base64url');
+/** The JSON object of a segment, or null. */
+function objectIn(segment: string): Record<string, unknown> | null {
+  const value = /^[A-Za-z0-9_-]+$/.test(segment) ? parseJson(Buffer.from(segment, 'base64url').toString('utf8')) : null;
+  return value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
 }
 
 /** How long a session can be renewed without signing in again, by default: 7 days. */
@@ -162,22 +168,24 @@ export class SessionTokens {
    */
   startSession(publicKey: string): IssuedSession {
     const now = Math.floor(Date.now() / 1000);
-    return this.continueSession({ publicKey, sid: newId(), authTime: now });
+    return this.tokensOf({ publicKey, sid: newId(), authTime: now }, this.maxAgeSeconds);
   }
 
-  /** New tokens for an existing session: the access token never outlives the session. */
-  continueSession(session: SessionRef): IssuedSession {
+  /** New tokens for an existing session, or why there are none: the access token never outlives the session. */
+  continueSession(session: SessionRef): IssuedSession | TokenProblem {
+    const left = session.authTime + this.maxAgeSeconds - Math.floor(Date.now() / 1000);
+    return left > 0 ? this.tokensOf(session, left) : expired('The session is too old to renew');
+  }
+
+  private tokensOf(session: SessionRef, left: number): IssuedSession {
     const now = Math.floor(Date.now() / 1000);
-    const end = session.authTime + this.maxAgeSeconds;
-    const left = end - now;
-    if (left <= 0) throw new SessionTokenError('The session is too old to renew. Sign in again.', true);
     const access = this.issue(session.publicKey, Math.min(this.defaultTtlSeconds, left), session);
     const refreshToken = this.sign(
       {
         typ: REFRESH_TYPE,
         sub: session.publicKey,
         iat: now,
-        exp: end,
+        exp: now + left,
         auth_time: session.authTime,
         sid: session.sid,
         jti: newId(),
@@ -187,29 +195,26 @@ export class SessionTokens {
     return { ...access, refreshToken, refreshExpiresIn: left };
   }
 
-  /**
-   * Verify an access JWT and return its `sub`. Throws `SessionTokenError` on any
-   * failure; `expired` is set when the only problem is the expiry, so callers
-   * can answer "sign in again" rather than "invalid". A refresh token is refused.
-   */
-  verify(token: string): string {
+  /** The wallet of an access token, or what is wrong with it. A refresh token is refused. */
+  verify(token: string): { wallet: string } | TokenProblem {
     const payload = this.decode(token);
-    if (payload.typ !== undefined) throw new SessionTokenError('Not an access token');
-    const sub = payload.sub;
-    if (typeof sub !== 'string' || !sub) throw new SessionTokenError('Token missing sub claim');
-    return sub;
+    if (isProblem(payload)) return payload;
+    const { typ, sub } = payload.claims;
+    if (typ !== undefined) return invalid('Not an access token');
+    return typeof sub === 'string' && sub ? { wallet: sub } : invalid('Token missing sub claim');
   }
 
-  /** Check a refresh token (signature, expiry, type, claims). Throws `SessionTokenError`. */
-  readRefresh(token: string): RefreshClaims {
+  /** What a refresh token says (signature, expiry, type and claims checked), or what is wrong with it. */
+  readRefresh(token: string): RefreshClaims | TokenProblem {
     const payload = this.decode(token, false, this.refreshKey);
-    if (payload.typ !== REFRESH_TYPE) throw new SessionTokenError('Not a refresh token');
-    const { sub, sid, jti, auth_time: authTime, exp } = payload;
-    if (typeof sub !== 'string' || !sub) throw new SessionTokenError('Token missing sub claim');
+    if (isProblem(payload)) return payload;
+    const { typ, sub, sid, jti, auth_time: authTime, exp } = payload.claims;
+    if (typ !== REFRESH_TYPE) return invalid('Not a refresh token');
+    if (typeof sub !== 'string' || !sub) return invalid('Token missing sub claim');
     if (typeof sid !== 'string' || !HEX_ID.test(sid) || typeof jti !== 'string' || !HEX_ID.test(jti)) {
-      throw new SessionTokenError('Token missing sid or jti claim');
+      return invalid('Token missing sid or jti claim');
     }
-    if (typeof authTime !== 'number' || typeof exp !== 'number') throw new SessionTokenError('Token missing time claims');
+    if (typeof authTime !== 'number' || typeof exp !== 'number') return invalid('Token missing time claims');
     return { publicKey: sub, sid, jti, authTime, exp };
   }
 
@@ -219,12 +224,10 @@ export class SessionTokens {
    */
   sessionIdOf(token: string): string | null {
     for (const key of [this.secret, this.refreshKey]) {
-      try {
-        const sid = this.decode(token, true, key).sid;
-        return typeof sid === 'string' && HEX_ID.test(sid) ? sid : null;
-      } catch {
-        // Not signed with this key: try the other one.
-      }
+      const payload = this.decode(token, true, key);
+      if (isProblem(payload)) continue;
+      const { sid } = payload.claims;
+      return typeof sid === 'string' && HEX_ID.test(sid) ? sid : null;
     }
     return null;
   }
@@ -237,50 +240,31 @@ export class SessionTokens {
   }
 
   /** The checked payload: signature, algorithm and time claims (all but the expiry with `allowExpired`). */
-  private decode(token: string, allowExpired = false, key: string | Buffer = this.secret): Record<string, unknown> {
+  private decode(
+    token: string,
+    allowExpired = false,
+    key: string | Buffer = this.secret,
+  ): { claims: Record<string, unknown> } | TokenProblem {
     const parts = token.split('.');
-    if (parts.length !== 3) throw new SessionTokenError('Not enough segments');
+    if (parts.length !== 3) return invalid('Not enough segments');
     const [headerB64, payloadB64, signatureB64] = parts as [string, string, string];
+    if (!/^[A-Za-z0-9_-]+$/.test(signatureB64)) return invalid('Invalid token segment encoding');
+    if (objectIn(headerB64)?.alg !== 'HS256') return invalid('The specified alg value is not allowed');
 
-    let header: unknown;
-    try {
-      header = JSON.parse(fromB64url(headerB64).toString('utf8'));
-    } catch {
-      throw new SessionTokenError('Invalid header');
-    }
-    if (!header || typeof header !== 'object' || (header as { alg?: unknown }).alg !== 'HS256') {
-      throw new SessionTokenError('The specified alg value is not allowed');
-    }
+    const signature = createHmac('sha256', key).update(`${headerB64}.${payloadB64}`).digest();
+    const given = Buffer.from(signatureB64, 'base64url');
+    if (given.length !== signature.length || !timingSafeEqual(given, signature)) return invalid('Signature verification failed');
 
-    const expected = createHmac('sha256', key).update(`${headerB64}.${payloadB64}`).digest();
-    const given = fromB64url(signatureB64);
-    if (given.length !== expected.length || !timingSafeEqual(given, expected)) {
-      throw new SessionTokenError('Signature verification failed');
-    }
-
-    let payload: Record<string, unknown>;
-    try {
-      const parsed: unknown = JSON.parse(fromB64url(payloadB64).toString('utf8'));
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('not an object');
-      payload = parsed as Record<string, unknown>;
-    } catch {
-      throw new SessionTokenError('Invalid payload');
-    }
-
+    const claims = objectIn(payloadB64);
+    if (!claims) return invalid('Invalid payload');
     const now = Date.now() / 1000;
-    if ('iat' in payload) {
-      if (typeof payload.iat !== 'number') throw new SessionTokenError('Issued At claim (iat) must be an integer.');
-      if (payload.iat > now) throw new SessionTokenError('The token is not yet valid (iat)');
+    const { iat, nbf, exp } = claims;
+    for (const [name, time] of Object.entries({ iat, nbf, exp })) {
+      if (time !== undefined && typeof time !== 'number') return invalid(`The ${name} claim must be a number`);
     }
-    if ('nbf' in payload) {
-      if (typeof payload.nbf !== 'number') throw new SessionTokenError('Not Before claim (nbf) must be an integer.');
-      if (payload.nbf > now) throw new SessionTokenError('The token is not yet valid (nbf)');
-    }
-    if ('exp' in payload) {
-      if (typeof payload.exp !== 'number') throw new SessionTokenError('Expiration Time claim (exp) must be an integer.');
-      if (payload.exp <= now && !allowExpired) throw new SessionTokenError('Signature has expired', true);
-    }
-    return payload;
+    if ((iat as number) > now || (nbf as number) > now) return invalid('The token is not valid yet');
+    if ((exp as number) <= now && !allowExpired) return expired('The token expired');
+    return { claims };
   }
 }
 

@@ -2,7 +2,7 @@ import { Inject, Injectable, Logger, type OnApplicationBootstrap, type OnModuleD
 import { AccessService } from '@brujula/code-review';
 import { errorMessage, nowSeconds } from '@/marketplace/common/py';
 import { MARKETPLACE_SETTINGS, type MarketplaceSettings } from '@/marketplace/config/settings';
-import { PaymentsService } from '@/marketplace/trustless-work/payments.service';
+import { PaymentFlow } from '@/marketplace/trustless-work/payment-flow';
 import { PaymentsStore } from '@/marketplace/trustless-work/payments.store';
 
 /** A contract nobody funded within a day is not read again until its client comes back to it. */
@@ -19,7 +19,7 @@ export class PaymentsKeeper implements OnApplicationBootstrap, OnModuleDestroy {
   private running = false;
 
   constructor(
-    private readonly payments: PaymentsService,
+    private readonly payments: PaymentFlow,
     private readonly store: PaymentsStore,
     private readonly access: AccessService,
     @Inject(MARKETPLACE_SETTINGS) private readonly settings: MarketplaceSettings,
@@ -44,24 +44,24 @@ export class PaymentsKeeper implements OnApplicationBootstrap, OnModuleDestroy {
     if (this.running) return null;
     this.running = true;
     const outcomes: Record<string, string> = {};
-    try {
-      const { keeperMaxPerCycle, releaseAfterReview } = this.settings.trustlessWork;
-      for (const payment of await this.store.dueForKeeper(now - UNFUNDED_SECONDS, keeperMaxPerCycle, releaseAfterReview)) {
-        try {
-          const outcome = await this.payments.advance(payment, (wallet) => this.access.walletApproved(wallet));
-          if (outcome) outcomes[payment.id] = outcome;
-        } catch (error) {
-          this.logger.warn(`${payment.id}: ${errorMessage(error)}`);
-          // Behind the others, or one that always fails would keep them waiting.
-          await this.store.update(payment.id, { checked_at: now });
-        }
-      }
-      for (const [id, outcome] of Object.entries(outcomes)) this.logger.log(`${id}: ${outcome}`);
-    } catch (error) {
-      this.logger.error(`Unexpected error: ${errorMessage(error)}`);
-    } finally {
-      this.running = false;
-    }
+    await this.advanceDue(now, outcomes).catch((error: unknown) => this.logger.error(`Unexpected error: ${errorMessage(error)}`));
+    this.running = false;
     return outcomes;
+  }
+
+  private async advanceDue(now: number, outcomes: Record<string, string>): Promise<void> {
+    const { keeperMaxPerCycle, releaseAfterReview } = this.settings.trustlessWork;
+    for (const payment of await this.store.dueForKeeper(now - UNFUNDED_SECONDS, keeperMaxPerCycle, releaseAfterReview)) {
+      const moved = this.payments.advance(payment, (wallet) => this.access.walletApproved(wallet));
+      const outcome = await moved.catch(async (error: unknown) => {
+        this.logger.warn(`${payment.id}: ${errorMessage(error)}`);
+        // Behind the others, or one that always fails would keep them waiting.
+        await this.store.update(payment.id, { checked_at: now });
+        return null;
+      });
+      if (!outcome) continue;
+      outcomes[payment.id] = outcome;
+      this.logger.log(`${payment.id}: ${outcome}`);
+    }
   }
 }

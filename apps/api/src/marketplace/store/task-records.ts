@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import { parseJson } from '@brujula/http';
 import { pyJsonDumps } from '@/marketplace/common/py';
 import { TaskStore } from '@/marketplace/store/task-store';
 
@@ -28,12 +29,8 @@ const DB_NATIVE = new Set(['status', 'settled', 'refunded', 'escrow_tx', 'agent_
 
 function parseExtras(blob: unknown): Record<string, unknown> | null {
   if (typeof blob !== 'string' || !blob) return null;
-  try {
-    const parsed: unknown = JSON.parse(blob);
-    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : null;
-  } catch {
-    return null;
-  }
+  const parsed = parseJson(blob);
+  return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : null;
 }
 
 /** A new task was saved under an id that is already taken. */

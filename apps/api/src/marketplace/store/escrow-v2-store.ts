@@ -1,7 +1,9 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { PG_POOL } from '@brujula/database';
+import { attempt, type PageWindow } from '@brujula/http';
 import type { Pool } from 'pg';
 import { nowSeconds } from '@/marketplace/common/py';
+import type { StoredPage } from '@/marketplace/store/stored-page';
 
 /**
  * Storage for the client-controlled escrow (see `0002_escrow_v2` in migrations.ts): decoded contract events, the
@@ -78,12 +80,7 @@ function numbers<T extends Record<string, unknown>>(row: T): T {
 }
 
 function parseJson<T>(text: unknown, fallback: T): T {
-  if (typeof text !== 'string' || !text) return fallback;
-  try {
-    return JSON.parse(text) as T;
-  } catch {
-    return fallback;
-  }
+  return typeof text === 'string' && text ? (attempt(() => JSON.parse(text) as T) ?? fallback) : fallback;
 }
 
 function stateFromRow(row: Record<string, unknown>): EscrowState {
@@ -182,7 +179,7 @@ export class EscrowV2Store {
     );
   }
 
-  async listStates(options: { limit: number; client?: string; status?: string }): Promise<EscrowState[]> {
+  async listStates(options: PageWindow & { client?: string; status?: string }): Promise<StoredPage<EscrowState>> {
     const where: string[] = [];
     const params: unknown[] = [];
     if (options.client) {
@@ -193,13 +190,15 @@ export class EscrowV2Store {
       params.push(options.status);
       where.push(`status = $${params.length}`);
     }
-    params.push(options.limit);
+    const filter = where.length ? `WHERE ${where.join(' AND ')}` : '';
+    const count = await this.pool.query(`SELECT count(*) AS total FROM escrow_v2_state ${filter}`, params);
     const result = await this.pool.query(
-      `SELECT * FROM escrow_v2_state ${where.length ? `WHERE ${where.join(' AND ')}` : ''}
-       ORDER BY funded_at DESC LIMIT $${params.length}`,
-      params,
+      `SELECT * FROM escrow_v2_state ${filter}
+       ORDER BY funded_at DESC, task_id LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
+      [...params, options.limit, options.offset],
     );
-    return result.rows.map((row: Record<string, unknown>) => stateFromRow(row));
+    const items = result.rows.map((row: Record<string, unknown>) => stateFromRow(row));
+    return { items, total: Number(count.rows[0].total) };
   }
 
   /** Escrows a time-out may close: funded past the deadline, delivered past the review window, disputed long. */

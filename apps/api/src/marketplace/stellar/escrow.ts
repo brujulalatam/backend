@@ -1,4 +1,5 @@
 import { Inject, Injectable } from '@nestjs/common';
+import { attempt } from '@brujula/http';
 import {
   Account,
   Address,
@@ -10,7 +11,7 @@ import {
   TransactionBuilder,
   xdr,
 } from '@stellar/stellar-sdk';
-import { errorWithType, RuntimeError, ValueError } from '@/marketplace/common/py';
+import { RuntimeError, ValueError } from '@/marketplace/common/py';
 import { scStruct, scU64 } from '@/marketplace/stellar/scval-read';
 import { MARKETPLACE_SETTINGS, type MarketplaceSettings } from '@/marketplace/config/settings';
 import { StellarChain } from '@/marketplace/stellar/chain';
@@ -49,8 +50,8 @@ export type EscrowStatus = Record<string, unknown> & { task_id: string; status: 
 
 /** Decode the EscrowEntry struct `get_escrow` returns. A decode failure is reported, not raised. */
 export function parseEscrowEntry(taskId: string, resultXdr: string): EscrowStatus {
-  const out: EscrowStatus = { task_id: taskId, status: 'found', raw_xdr: resultXdr };
-  try {
+  const found = { task_id: taskId, status: 'found', raw_xdr: resultXdr };
+  const decode = (): EscrowStatus => {
     const fields = scStruct(xdr.ScVal.fromXdr(resultXdr, 'base64'));
     const need = (name: string): xdr.ScVal => {
       const field = fields.get(name);
@@ -68,18 +69,17 @@ export function parseEscrowEntry(taskId: string, resultXdr: string): EscrowStatu
     const client = Address.fromScVal(need('client')).toString();
     const agent = Address.fromScVal(need('agent')).toString();
     const amountNumber = Number(amountStroops);
-    Object.assign(out, {
+    return {
+      ...found,
       escrow_status: head.sym.toString(),
       client,
       agent,
       amount_stroops: Number.isSafeInteger(amountNumber) ? amountNumber : amountStroops.toString(),
       amount: formatUnits(amountStroops),
       deadline: scU64(deadlineVal),
-    });
-  } catch (error) {
-    out.parse_error = errorWithType(error);
-  }
-  return out;
+    };
+  };
+  return attempt(decode) ?? { ...found, parse_error: 'this is not an escrow entry' };
 }
 
 /** `f"{stroops / 10_000_000:.7f}"`, exact for any i128. */

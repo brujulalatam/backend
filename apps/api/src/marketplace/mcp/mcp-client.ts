@@ -1,4 +1,5 @@
 import { STATUS_CODES } from 'node:http';
+import { attempt } from '@brujula/http';
 import { Injectable } from '@nestjs/common';
 import { RuntimeError } from '@/marketplace/common/py';
 import { fetchWithTimeout, StellarChain } from '@/marketplace/stellar/chain';
@@ -101,6 +102,14 @@ export class McpClient {
     return data.result ?? {};
   }
 
+  /** What a conversation cost, or null when mcp-meta does not say. */
+  async costOf(contextId: string): Promise<{ total_stroops: number; by_agent: Record<string, number> } | null> {
+    const response = await this.get(`/v1/cost/${encodeURIComponent(contextId)}`, 5).catch(() => null);
+    const cost = response?.status === 200 ? ((await response.json().catch(() => null)) as Record<string, unknown> | null) : null;
+    if (!cost) return null;
+    return { total_stroops: Number(cost.total_stroops ?? 0), by_agent: (cost.by_agent ?? {}) as Record<string, number> };
+  }
+
   /** A2A `message/send`; returns the completed task with its text output joined. */
   async sendA2aMessage(
     text: string,
@@ -142,55 +151,42 @@ export class McpClient {
     if (options.contextId) payload.contextId = options.contextId;
     if (options.skillId) payload.metadata = { skillId: options.skillId };
     const url = `${this.url()}/a2a/stream`;
-    // httpx applies its timeout to each read, not to the whole stream: a long
-    // debate keeps streaming as long as events keep arriving.
+    // The time limit is between two events: a long debate keeps going for as long as they arrive.
     const controller = new AbortController();
     const idleMs = (options.timeout ?? 180) * 1000;
-    let timer = setTimeout(() => controller.abort(), idleMs);
-    const touch = () => {
-      clearTimeout(timer);
-      timer = setTimeout(() => controller.abort(), idleMs);
+    const wait = () => setTimeout(() => controller.abort(), idleMs).unref();
+    let timer = wait();
+    const resp = await this.chain.fetch(url, {
+      method: 'POST',
+      headers: this.headers(),
+      body: JSON.stringify(payload),
+      signal: controller.signal,
+    });
+    raiseForStatus(resp, url);
+    if (!resp.body) return clearTimeout(timer);
+    const decoder = new TextDecoder();
+    let buffer = '';
+    let eventType = 'message';
+    const handle = function* (line: string): Generator<StreamEvent> {
+      if (line.startsWith('event: ')) eventType = line.slice(7).trim();
+      if (!line.startsWith('data: ')) return;
+      const text = line.slice(6);
+      yield { event: eventType, data: attempt(() => JSON.parse(text) as unknown) ?? { raw: text } };
     };
-    try {
-      const resp = await this.chain.fetch(url, {
-        method: 'POST',
-        headers: this.headers(),
-        body: JSON.stringify(payload),
-        signal: controller.signal,
-      });
-      raiseForStatus(resp, url);
-      if (!resp.body) return;
-      const decoder = new TextDecoder();
-      let buffer = '';
-      let eventType = 'message';
-      const handle = function* (line: string): Generator<StreamEvent> {
-        if (line.startsWith('event: ')) {
-          eventType = line.slice(7).trim();
-        } else if (line.startsWith('data: ')) {
-          let data: unknown;
-          try {
-            data = JSON.parse(line.slice(6));
-          } catch {
-            data = { raw: line.slice(6) };
-          }
-          yield { event: eventType, data };
-        }
-      };
-      for await (const chunk of resp.body as unknown as AsyncIterable<Uint8Array>) {
-        touch();
-        buffer += decoder.decode(chunk, { stream: true });
-        let index: number;
-        while ((index = buffer.search(/\r\n|\n|\r/)) >= 0) {
-          const line = buffer.slice(0, index);
-          const sepLength = buffer.startsWith('\r\n', index) ? 2 : 1;
-          buffer = buffer.slice(index + sepLength);
-          yield* handle(line);
-        }
-      }
-      buffer += decoder.decode();
-      if (buffer) yield* handle(buffer);
-    } finally {
+    for await (const chunk of resp.body as unknown as AsyncIterable<Uint8Array>) {
       clearTimeout(timer);
+      timer = wait();
+      buffer += decoder.decode(chunk, { stream: true });
+      let index: number;
+      while ((index = buffer.search(/\r\n|\n|\r/)) >= 0) {
+        const line = buffer.slice(0, index);
+        const sepLength = buffer.startsWith('\r\n', index) ? 2 : 1;
+        buffer = buffer.slice(index + sepLength);
+        yield* handle(line);
+      }
     }
+    clearTimeout(timer);
+    buffer += decoder.decode();
+    if (buffer) yield* handle(buffer);
   }
 }

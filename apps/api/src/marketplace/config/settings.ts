@@ -99,11 +99,6 @@ export interface MarketplaceSettings {
   stellar: StellarSettings;
   x402: X402Settings;
   escrowV2: EscrowV2Settings;
-  /**
-   * Sign-in with the opaque challenges (`/api/auth/challenge`, `/api/auth/challenge-tx`), kept for clients that
-   * have not moved to the SEP-53 sign-in message yet. Off: only `/api/auth/sep53-challenge` signs in.
-   */
-  legacyWalletChallenges: boolean;
   maxA2aTaskWords: number;
   maxA2aEstimatedUsdc: number;
   maxTeamAgents: number;
@@ -115,14 +110,6 @@ export interface MarketplaceSettings {
   stellarLowBalanceXlm: number;
   azureFdid: string;
   pmPlansPerHour: number;
-  /** `/debug/*` runs agents for anyone who asks: off unless a developer turns it on. */
-  debugEndpoints: boolean;
-  /**
-   * Optional: name of a header carrying the real client IP (for example
-   * `CF-Connecting-IP` behind Cloudflare). Empty keeps the original behaviour:
-   * the rightmost `X-Forwarded-For` entry, then the socket address.
-   */
-  rateLimitIpHeader: string;
   trustlessWork: TrustlessWorkSettings;
 }
 
@@ -348,7 +335,6 @@ export function loadMarketplaceSettings(env: Env = process.env): MarketplaceSett
     x402: loadX402Settings(stellar, env),
     escrowV2: loadEscrowV2Settings(stellar, env),
     trustlessWork: loadTrustlessWorkSettings(stellar, env),
-    legacyWalletChallenges: getenv(env, 'LEGACY_WALLET_CHALLENGES', 'true').toLowerCase() === 'true',
     maxA2aTaskWords: pyInt(env, 'MAX_A2A_TASK_WORDS', '5000'),
     maxA2aEstimatedUsdc: pyFloat(env, 'MAX_A2A_ESTIMATED_USDC', '5.00'),
     maxTeamAgents: pyInt(env, 'MAX_TEAM_AGENTS', '10'),
@@ -359,10 +345,7 @@ export function loadMarketplaceSettings(env: Env = process.env): MarketplaceSett
     refundSweeperRetryIntervalSeconds: pyFloat(env, 'REFUND_SWEEPER_RETRY_INTERVAL_SECONDS', '600'),
     stellarLowBalanceXlm: pyFloat(env, 'STELLAR_LOW_BALANCE_XLM', '10'),
     azureFdid: getenv(env, 'AZURE_FDID', '').trim(),
-    // Exactly the Next.js route's parse: `Number(PM_PLANS_PER_HOUR || "12")`.
-    debugEndpoints: getenv(env, 'DEBUG_ENDPOINTS', 'false').toLowerCase() === 'true',
     pmPlansPerHour: Number(env.PM_PLANS_PER_HOUR || '12'),
-    rateLimitIpHeader: (env.RATE_LIMIT_IP_HEADER ?? '').trim(),
   };
 }
 

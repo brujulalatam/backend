@@ -1,8 +1,10 @@
-import { SESSION_CLAIM_PREFIXES, SESSION_CLAIM_TTL_SECONDS } from '@/marketplace/auth/session-tokens';
 import { Inject, Injectable } from '@nestjs/common';
-import { PG_POOL } from '@brujula/database';
+import { inTransaction, PG_POOL } from '@brujula/database';
+import type { PageWindow } from '@brujula/http';
 import type { Pool, PoolClient, QueryResultRow } from 'pg';
+import { SESSION_CLAIM_PREFIXES, SESSION_CLAIM_TTL_SECONDS } from '@/marketplace/auth/session-tokens';
 import { nowSeconds, ValueError } from '@/marketplace/common/py';
+import type { StoredPage } from '@/marketplace/store/stored-page';
 
 /**
  * Task, nonce, mint-cooldown and profile storage on PostgreSQL.
@@ -242,17 +244,26 @@ export class TaskStore {
     );
   }
 
-  /** Most recent tasks that locked money, newest first (the public escrow view). */
-  async listWithEscrow(limit = 50): Promise<Record<string, unknown>[]> {
-    return this.fetchAll(
+  /** Tasks that locked money, newest first. */
+  async listWithEscrow({ limit, offset }: PageWindow): Promise<StoredPage<Record<string, unknown>>> {
+    const locked = 'escrow_tx IS NOT NULL AND length(escrow_tx) = 64';
+    const count = await this.fetchOne<{ total: number }>(`SELECT count(*) AS total FROM tasks WHERE ${locked}`);
+    const items = await this.fetchAll(
       `SELECT task_id, agent_handle, escrow_tx, deadline_unix, status,
               settled, refunded, created_at, refund_tx_hash
          FROM tasks
-         WHERE escrow_tx IS NOT NULL AND length(escrow_tx) = 64
+         WHERE ${locked}
          ORDER BY created_at DESC
-         LIMIT ?`,
-      [limit],
+         LIMIT ? OFFSET ?`,
+      [limit, offset],
     );
+    return { items, total: Number(count?.total ?? 0) };
+  }
+
+  /** True for whoever starts it: an agent does not run again for a job that is running or done. */
+  async startTask(taskId: string): Promise<boolean> {
+    const result = await this.pool.query("UPDATE tasks SET status = 'running' WHERE task_id = $1 AND status IN ('pending', 'failed')", [taskId]);
+    return (result.rowCount ?? 0) > 0;
   }
 
   /** Stamp the attempt so a crash mid-refund is not retried inside the retry window. */
@@ -267,17 +278,14 @@ export class TaskStore {
    */
   async cleanup(maxAgeSeconds = 86400): Promise<{ deleted: number; preserved_open: number }> {
     const cutoff = nowSeconds() - maxAgeSeconds;
-    const client = await this.pool.connect();
-    try {
-      await client.query('BEGIN');
-      const preservedRows = await this.fetchAll<{ n: number }>(
+    return inTransaction(this.pool, async (client) => {
+      const [kept] = await this.fetchAll<{ n: number }>(
         `SELECT count(*) AS n FROM tasks
            WHERE created_at < ?
              AND (${PRESERVE_SQL})`,
         [cutoff],
         client,
       );
-      const preserved = preservedRows.length ? Number(preservedRows[0]!.n) : 0;
       const deleted = await this.execute(
         `DELETE FROM tasks
            WHERE created_at < ?
@@ -285,14 +293,8 @@ export class TaskStore {
         [cutoff],
         client,
       );
-      await client.query('COMMIT');
-      return { deleted, preserved_open: preserved };
-    } catch (error) {
-      await client.query('ROLLBACK').catch(() => undefined);
-      throw error;
-    } finally {
-      client.release();
-    }
+      return { deleted, preserved_open: Number(kept?.n ?? 0) };
+    });
   }
 
   /** Tasks that may still have funds in the contract: the reconciliation queue. */
@@ -361,6 +363,10 @@ export class TaskStore {
 
   async getAccount(walletAddress: string): Promise<Record<string, unknown> | null> {
     return this.fetchOne('SELECT * FROM accounts WHERE wallet_address = ?', [walletAddress]);
+  }
+
+  async deleteAccount(walletAddress: string): Promise<void> {
+    await this.execute('DELETE FROM accounts WHERE wallet_address = ?', [walletAddress]);
   }
 
   /** Create or update a profile; `created_at` survives updates. */

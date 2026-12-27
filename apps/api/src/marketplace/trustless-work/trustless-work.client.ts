@@ -109,25 +109,21 @@ export class TrustlessWorkClient {
   private async post(path: string, body: Record<string, unknown>, timeoutSeconds: number): Promise<unknown> {
     const key = process.env.TRUSTLESS_WORK_API_KEY?.trim();
     if (!key) throw new TrustlessWorkError(0, 'TRUSTLESS_WORK_API_KEY is not set');
-    let status: number;
-    let answer: unknown;
-    try {
-      const response = await fetchWithTimeout(
-        this.chain.fetch,
-        `${this.settings.trustlessWork.apiUrl}${path}`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'x-api-key': key },
-          body: JSON.stringify(body),
-          redirect: 'error',
-        },
-        timeoutSeconds,
-      );
-      status = response.status;
-      answer = await response.json().catch(() => null);
-    } catch (error) {
-      throw new TrustlessWorkError(0, `${path}: ${(error as Error).message}`);
-    }
+    const response = await fetchWithTimeout(
+      this.chain.fetch,
+      `${this.settings.trustlessWork.apiUrl}${path}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-api-key': key },
+        body: JSON.stringify(body),
+        redirect: 'error',
+      },
+      timeoutSeconds,
+    ).catch((error: Error) => {
+      throw new TrustlessWorkError(0, `${path}: ${error.message}`);
+    });
+    const { status } = response;
+    const answer: unknown = await response.json().catch(() => null);
     if (status < 200 || status >= 300) {
       const { message } = (answer ?? {}) as { message?: unknown };
       const detail = Array.isArray(message) ? message.join('; ') : message;

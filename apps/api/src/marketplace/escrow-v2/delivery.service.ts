@@ -1,4 +1,5 @@
 import { Inject, Injectable, Logger } from '@nestjs/common';
+import { parseJson } from '@brujula/http';
 import { Keypair } from '@stellar/stellar-sdk';
 import { pySplit, RuntimeError } from '@/marketplace/common/py';
 import { MARKETPLACE_SETTINGS, type MarketplaceSettings } from '@/marketplace/config/settings';
@@ -39,12 +40,7 @@ export function deliveryKeys(env: Record<string, string | undefined> = process.e
   const raw = (env.AGENT_DELIVERY_SECRETS ?? '').trim();
   const keys = new Map<string, Keypair>();
   if (!raw) return keys;
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(raw);
-  } catch {
-    throw new RuntimeError('AGENT_DELIVERY_SECRETS is not valid JSON (expected {"handle": "S..."})');
-  }
+  const parsed = parseJson(raw);
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
     throw new RuntimeError('AGENT_DELIVERY_SECRETS must be a JSON object of handle → secret');
   }

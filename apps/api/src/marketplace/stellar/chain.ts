@@ -63,9 +63,5 @@ export async function fetchWithTimeout(
 ): Promise<Response> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutSeconds * 1000);
-  try {
-    return await http(url, { ...init, signal: controller.signal });
-  } finally {
-    clearTimeout(timer);
-  }
+  return http(url, { ...init, signal: controller.signal }).finally(() => clearTimeout(timer));
 }

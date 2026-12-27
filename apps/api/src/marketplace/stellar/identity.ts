@@ -1,4 +1,5 @@
 import { Inject, Injectable } from '@nestjs/common';
+import { attempt, parseJson } from '@brujula/http';
 import { Address, Asset, Keypair, Operation, TransactionBuilder, xdr } from '@stellar/stellar-sdk';
 import { RuntimeError, ValueError } from '@/marketplace/common/py';
 import { scBool, scString, scU32 } from '@/marketplace/stellar/scval-read';
@@ -104,13 +105,8 @@ export class Identity8004 {
       [ScVal.address(kp.publicKey()), ScVal.string(agentUri)],
       contractId,
     );
-    let agentId: number | null;
-    try {
-      agentId = out.result ? scU32(out.result) : null;
-    } catch {
-      agentId = null;
-    }
-    return { ...out, agent_id: agentId };
+    const { result } = out;
+    return { ...out, agent_id: (result && attempt(() => scU32(result))) ?? null };
   }
 
   setAgentWallet(kp: Keypair, agentId: number, wallet: string, contractId?: string | null) {
@@ -126,47 +122,26 @@ export class Identity8004 {
   async getAgentWallet(agentId: number, contractId?: string | null): Promise<string | null> {
     const val = await this.read('get_agent_wallet', [ScVal.u32(Math.trunc(agentId))], contractId);
     if (!val || val.type === 'scvVoid') return null;
-    try {
-      return Address.fromScVal(val).toString();
-    } catch {
-      return null;
-    }
+    return attempt(() => Address.fromScVal(val).toString()) ?? null;
   }
 
   async agentExists(agentId: number, contractId?: string | null): Promise<boolean> {
     const val = await this.read('agent_exists', [ScVal.u32(Math.trunc(agentId))], contractId);
-    if (!val) return false;
-    try {
-      return scBool(val);
-    } catch {
-      return false;
-    }
+    return (val && attempt(() => scBool(val))) ?? false;
   }
 
   async findOwner(agentId: number, contractId?: string | null): Promise<string | null> {
     const val = await this.read('find_owner', [ScVal.u32(Math.trunc(agentId))], contractId);
     if (!val || val.type === 'scvVoid') return null;
-    try {
-      return Address.fromScVal(val).toString();
-    } catch {
-      return null;
-    }
+    return attempt(() => Address.fromScVal(val).toString()) ?? null;
   }
 
   async agentUri(agentId: number, contractId?: string | null): Promise<string | null> {
-    let val: xdr.ScVal | null;
-    try {
-      val = await this.read('agent_uri', [ScVal.u32(Math.trunc(agentId))], contractId);
-    } catch (error) {
+    const val = await this.read('agent_uri', [ScVal.u32(Math.trunc(agentId))], contractId).catch((error: unknown) => {
       if (error instanceof RuntimeError) return null;
       throw error;
-    }
-    if (!val) return null;
-    try {
-      return scString(val).toString('utf8');
-    } catch {
-      return null;
-    }
+    });
+    return (val && attempt(() => scString(val).toString('utf8'))) ?? null;
   }
 
   /** The address to pay and where it came from: `"8004"` only when the registry answered. */
@@ -176,14 +151,8 @@ export class Identity8004 {
     contractId?: string | null,
   ): Promise<[string, '8004' | 'local']> {
     if (agentId === null || agentId === undefined) return [fallback, 'local'];
-    let linked: string | null;
-    try {
-      linked = await this.getAgentWallet(agentId, contractId);
-    } catch {
-      return [fallback, 'local'];
-    }
-    if (!linked) return [fallback, 'local'];
-    return [linked, '8004'];
+    const linked = await this.getAgentWallet(agentId, contractId).catch(() => null);
+    return linked ? [linked, '8004'] : [fallback, 'local'];
   }
 }
 
@@ -271,4 +240,11 @@ export class StellarAccounts {
     }
     return { capabilities, model_tier: modelTier, rate_stroops: rateStroops };
   }
+}
+
+/** The 8004 id of an agent, from `AGENT_8004_IDS` (a JSON object by handle), or null. */
+export function agent8004Id(handle: string, env: Record<string, string | undefined> = process.env): number | null {
+  const ids = parseJson(env.AGENT_8004_IDS ?? '') as Record<string, unknown> | null;
+  const id = Number.parseInt(String(ids?.[handle] ?? ''), 10);
+  return Number.isNaN(id) ? null : id;
 }

@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { attempt } from '@brujula/http';
 import { Inject, Injectable } from '@nestjs/common';
 import { Account, Address, Keypair, xdr } from '@stellar/stellar-sdk';
 import {
@@ -241,12 +242,7 @@ export class EvidenceClient {
     if (cached) return cached;
     const server = this.chain.rpc();
     const probe = Keypair.random().publicKey();
-    let source: Account;
-    try {
-      source = await server.getAccount(probe);
-    } catch {
-      source = new Account(probe, '0');
-    }
+    const source = await server.getAccount(probe).catch(() => new Account(probe, '0'));
     const tx = buildInvokeTx({
       source,
       passphrase: this.settings.stellar.passphrase,
@@ -289,12 +285,8 @@ export class EvidenceClient {
   async getAttestation(taskId: string, contractId?: string | null): Promise<Attestation | null> {
     const val = await this.simulateRead('get_attestation', [ScVal.string(taskId)], contractId);
     if (!val || val.type === 'scvVoid') return null;
-    let fields: Map<string, xdr.ScVal>;
-    try {
-      fields = readStructFields(val);
-    } catch {
-      return null;
-    }
+    const fields = attempt(() => readStructFields(val));
+    if (!fields) return null;
     const agent = fields.get('agent');
     const hash = fields.get('evidence_hash');
     const passed = fields.get('passed');
@@ -310,23 +302,13 @@ export class EvidenceClient {
 
   async hasPassingAttestation(taskId: string, contractId?: string | null): Promise<boolean> {
     const val = await this.simulateRead('has_passing_attestation', [ScVal.string(taskId)], contractId);
-    if (!val) return false;
-    try {
-      return scBool(val);
-    } catch {
-      return false;
-    }
+    return (val && attempt(() => scBool(val))) ?? false;
   }
 
   async matchesEvidence(taskId: string, hash: Buffer, contractId?: string | null): Promise<boolean> {
     if (hash.length !== 32) return false;
     const val = await this.simulateRead('matches_evidence', [ScVal.string(taskId), ScVal.bytes(hash)], contractId);
-    if (!val) return false;
-    try {
-      return scBool(val);
-    } catch {
-      return false;
-    }
+    return (val && attempt(() => scBool(val))) ?? false;
   }
 
   /**
@@ -340,13 +322,12 @@ export class EvidenceClient {
     contractId?: string | null,
   ): Promise<[boolean, string]> {
     const want = evidenceHash(pkg).toString('hex');
-    let record: Attestation | null;
-    try {
-      record = await this.getAttestation(taskId, contractId);
-    } catch (error) {
-      if (error instanceof EvidenceNotConfigured) return [false, `no attestation layer configured: ${error.message}`];
-      return [false, `could not read the attestation (${errorWithType(error)})`];
-    }
+    const record = await this.getAttestation(taskId, contractId).catch((error: unknown) =>
+      error instanceof EvidenceNotConfigured
+        ? `no attestation layer configured: ${error.message}`
+        : `could not read the attestation (${errorWithType(error)})`,
+    );
+    if (typeof record === 'string') return [false, record];
     if (record === null) return [false, 'no attestation on chain for this task'];
     if (!record.passed) return [false, 'the attestation records a failing verdict'];
     const onChain = (record.evidence_hash || '').toLowerCase();

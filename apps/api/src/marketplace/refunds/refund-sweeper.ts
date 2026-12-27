@@ -93,12 +93,9 @@ export async function processOneRefund(
   const blocked = refundAuthorisation(task);
   if (blocked !== null) return { task_id: taskId, outcome: OUTCOME_REFUSED, reason: blocked, hash: null };
 
-  let chainStatus: Record<string, unknown>;
-  try {
-    chainStatus = (await statusFn(taskId)) || {};
-  } catch (error) {
-    chainStatus = { status: 'unknown', error: `status_fn: ${errorMessage(error)}` };
-  }
+  const readStatus = async () => statusFn(taskId);
+  const unknown = (error: unknown) => ({ status: 'unknown', error: `status_fn: ${errorMessage(error)}` });
+  const chainStatus: Record<string, unknown> = (await readStatus().catch(unknown)) || {};
   if (chainStatus.status === 'not_found') {
     await store.updateTask(taskId, {
       status: STATUS_ENTRY_UNREADABLE,
@@ -110,12 +107,9 @@ export async function processOneRefund(
     return { task_id: taskId, outcome: 'unreadable', reason: REASON_RECONCILED_GONE, hash: null };
   }
 
-  let result: NonNullable<RefundResult>;
-  try {
-    result = (await refundFn(orchestrator, taskId)) || {};
-  } catch (error) {
-    return recordFailure(store, taskId, attempts, maxAttempts, errorWithType(error));
-  }
+  const refund = async () => refundFn(orchestrator, taskId);
+  const result = (await refund().catch((error: unknown) => errorWithType(error))) || {};
+  if (typeof result === 'string') return recordFailure(store, taskId, attempts, maxAttempts, result);
   const status = result.status;
   const txHash = result.hash || '';
   if (status === 'SUCCESS') {

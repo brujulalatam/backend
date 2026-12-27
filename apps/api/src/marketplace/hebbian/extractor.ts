@@ -1,3 +1,4 @@
+import { parseJson } from '@brujula/http';
 import { pySplit, ValueError } from '@/marketplace/common/py';
 import type { KnowledgeGraph } from '@/marketplace/hebbian/knowledge-graph';
 import type { KnowledgeLoader } from '@/marketplace/hebbian/loader';
@@ -130,12 +131,7 @@ export class KnowledgeExtractor {
       .replace(/^```(?:json)?\s*/, '')
       .replace(/\s*```$/, '')
       .trim();
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(cleaned);
-    } catch {
-      return [];
-    }
+    const parsed = parseJson(cleaned);
     if (!Array.isArray(parsed)) return [];
     return parsed.filter(
       (e): e is Extraction => !!e && typeof e === 'object' && !Array.isArray(e) && 'id' in e && 'content' in e,

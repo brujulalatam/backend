@@ -58,6 +58,8 @@ services:
       PORT: "5050"
       DATABASE_URL: postgresql://agent_web3:${POSTGRES_PASSWORD}@postgres:5432/marketplace
       MCP_META_URL: http://mcp-meta:9876
+      # Only nginx reaches the port from outside, and it overwrites this header.
+      RATE_LIMIT_IP_HEADER: ${RATE_LIMIT_IP_HEADER:-X-Real-IP}
     ports:
       - "127.0.0.1:5050:5050"
     depends_on:

@@ -1,4 +1,5 @@
-import { Address, FeeBumpTransaction, scValToBigInt, type Transaction, TransactionBuilder } from '@stellar/stellar-sdk';
+import { attempt } from '@brujula/http';
+import { Address, FeeBumpTransaction, scValToBigInt, TransactionBuilder } from '@stellar/stellar-sdk';
 import { scString, scU64 } from '@/marketplace/stellar/scval-read';
 
 /**
@@ -6,8 +7,7 @@ import { scString, scU64 } from '@/marketplace/stellar/scval-read';
  * submits it, so a task record can only be bound to an escrow the
  * authenticated wallet funded itself.
  *
- * The deposit is the transaction `/api/build-payment` and
- * `/api/build-payment-generic` hand out: one `invokeHostFunction` operation
+ * The deposit is the transaction `POST /api/v2/hires/transactions` hands out: one `invokeHostFunction` operation
  * calling `create_escrow(client, agent, amount, deadline, task_id)` on the
  * escrow contract. The contract calls `client.require_auth()` and refuses a
  * task id that already exists, so once such a transaction succeeds the
@@ -26,8 +26,8 @@ export interface EscrowDeposit {
 export class NotAnEscrowDeposit extends Error {}
 
 /**
- * Task ids the server issues: `uuid4().hex` from build-payment and
- * `x402-<12 hex>` from build-payment-generic. Only these are accepted for a
+ * Task ids the server issues: 32 hexadecimal digits when the deposit names an
+ * agent and `x402-<12 hex>` when it does not. Only these are accepted for a
  * new deposit, so a client cannot pick an id that collides with a string the
  * server uses for something else (A2A conversation ids are namespaced with a
  * `:` and never match).
@@ -40,12 +40,8 @@ export function isServerIssuedTaskId(taskId: string): boolean {
 
 /** Decode a signed envelope and return the `create_escrow` call it makes on `escrowContract`. */
 export function readEscrowDeposit(signedXdr: string, passphrase: string, escrowContract: string): EscrowDeposit {
-  let parsed: Transaction | FeeBumpTransaction;
-  try {
-    parsed = TransactionBuilder.fromXDR(signedXdr, passphrase);
-  } catch (error) {
-    throw new NotAnEscrowDeposit(`signed_xdr is not a valid transaction envelope (${(error as Error).message})`);
-  }
+  const parsed = attempt(() => TransactionBuilder.fromXDR(signedXdr, passphrase));
+  if (!parsed) throw new NotAnEscrowDeposit('signed_xdr is not a valid transaction envelope');
   const tx = parsed instanceof FeeBumpTransaction ? parsed.innerTransaction : parsed;
   if (tx.operations.length !== 1) {
     throw new NotAnEscrowDeposit('signed_xdr must contain exactly one operation, the escrow deposit');
@@ -69,17 +65,14 @@ export function readEscrowDeposit(signedXdr: string, passphrase: string, escrowC
     (typeof call.args)[number],
     (typeof call.args)[number],
   ];
-  try {
-    if (amount.type !== 'scvI128') throw new Error('amount is not an i128');
-    return {
-      source: tx.source,
-      client: Address.fromScVal(client).toString(),
-      agent: Address.fromScVal(agent).toString(),
-      amountStroops: scValToBigInt(amount),
-      deadline: scU64(deadline),
-      taskId: scString(taskId).toString('utf8'),
-    };
-  } catch (error) {
-    throw new NotAnEscrowDeposit(`create_escrow arguments are malformed (${(error as Error).message})`);
-  }
+  const deposit = attempt(() => ({
+    source: tx.source,
+    client: Address.fromScVal(client).toString(),
+    agent: Address.fromScVal(agent).toString(),
+    amountStroops: scValToBigInt(amount),
+    deadline: scU64(deadline),
+    taskId: scString(taskId).toString('utf8'),
+  }));
+  if (!deposit || amount.type !== 'scvI128') throw new NotAnEscrowDeposit('create_escrow arguments are malformed');
+  return deposit;
 }

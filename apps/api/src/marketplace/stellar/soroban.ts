@@ -1,6 +1,7 @@
+import { attempt } from '@brujula/http';
 import {
   Account,
-  type Keypair,
+  Keypair,
   Operation,
   rpc,
   type Transaction,
@@ -8,8 +9,9 @@ import {
   xdr,
   Address,
   nativeToScVal,
+  scValToNative,
 } from '@stellar/stellar-sdk';
-import { errorWithType, RuntimeError, sleep } from '@/marketplace/common/py';
+import { errorMessage, errorWithType, RuntimeError, sleep } from '@/marketplace/common/py';
 import type { SorobanRpc } from '@/marketplace/stellar/chain';
 
 /**
@@ -108,22 +110,15 @@ export async function waitForTxConfirmation(
   const deadline = Date.now() + timeoutSeconds * 1000;
   let lastError: string | null = null;
   while (Date.now() < deadline) {
-    try {
-      const resp = await server.getTransaction(txHash);
-      const status = String(resp.status).toUpperCase();
-      if (status === 'SUCCESS') return { status: 'SUCCESS', error: null };
-      if (status === 'FAILED') {
-        const failed = resp as rpc.Api.GetFailedTransactionResponse;
-        let err: string | null = null;
-        try {
-          err = failed.resultXdr ? failed.resultXdr.toXDR('base64') : null;
-        } catch {
-          err = null;
-        }
-        return { status: 'FAILED', error: err || 'tx failed' };
-      }
-    } catch (error) {
+    const resp = await server.getTransaction(txHash).catch((error: unknown) => {
       lastError = errorWithType(error);
+      return null;
+    });
+    const status = String(resp?.status).toUpperCase();
+    if (status === 'SUCCESS') return { status: 'SUCCESS', error: null };
+    if (status === 'FAILED') {
+      const failed = resp as rpc.Api.GetFailedTransactionResponse;
+      return { status: 'FAILED', error: attempt(() => failed.resultXdr.toXDR('base64')) ?? 'tx failed' };
     }
     await sleep(pollIntervalSeconds * 1000);
   }
@@ -153,6 +148,17 @@ export async function simulateRead(
   const error = simulationError(sim);
   if (error) throw new RuntimeError(`${options.errorPrefix ?? 'Soroban simulate error'}: ${error}`);
   return simulationResult(sim);
+}
+
+/** What an address holds of a token, or null when it has no trustline (or no account) to hold it with. */
+export async function tokenBalance(server: SorobanRpc, passphrase: string, token: string, address: string): Promise<bigint | null> {
+  const source = throwawayAccount(Keypair.random().publicKey());
+  const value = await simulateRead(server, passphrase, source, token, 'balance', [ScVal.address(address)]).catch((error: unknown) => {
+    // The token contract refused; anything else is the network failing, which must not read as "no trustline".
+    if (/Error\(Contract, #\d+\)/.test(errorMessage(error))) return null;
+    throw error;
+  });
+  return value ? BigInt(scValToNative(value) as bigint | number) : null;
 }
 
 /** Sign with `signer`, send, and optionally wait for the confirmation poll. */

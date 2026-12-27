@@ -13,7 +13,7 @@ import {
 } from '@stellar/stellar-sdk';
 import { afterEach, describe, expect, it } from 'vitest';
 import { applyEscrowEvent, decodeEvent } from '@/marketplace/escrow-v2/event-indexer';
-import { formatUsdc, parseUsdc } from '@/marketplace/routes/escrow-v2.controller';
+import { formatUsdc, parseUsdc } from '@/marketplace/common/usdc';
 import type { EscrowState, StoredEvent } from '@/marketplace/store/escrow-v2-store';
 import { ContractsV2, ESCROW_SPEC, REGISTRY_SPEC } from '@/marketplace/stellar/v2/contracts-v2';
 import { createMarketplaceApp, type Harness, postJson } from '@test/marketplace/support/app';

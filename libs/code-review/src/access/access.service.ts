@@ -37,6 +37,11 @@ export class AccessService {
     return session ? { user: session.user, status: await this.access.status(session.user.id) } : null;
   }
 
+  /** Whether a GitHub user is one of `CODE_REVIEW_ADMIN_IDS`. */
+  isAdmin(userId: number): boolean {
+    return this.access.isAdmin(userId);
+  }
+
   /** The caller must have proven control of both the GitHub account and the wallet. */
   linkWallet(userId: number, wallet: string): Promise<void> {
     return this.access.linkWallet(userId, wallet);

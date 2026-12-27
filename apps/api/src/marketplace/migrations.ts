@@ -174,17 +174,81 @@ CREATE TABLE IF NOT EXISTS chain_cursors (
 );
 `;
 
+/**
+ * Payments held by Trustless Work: each one is its own contract on Stellar, deployed and funded by the client.
+ * The contract is the source of truth for the money; these rows keep what it does not hold (the job text, the
+ * delivered files, the deadline and why a dispute was opened).
+ *
+ * tw_payments           one row per payment
+ *   amount TEXT (i128, base units); contract_id '' until the deploy is on the ledger;
+ *   status 'draft' | 'deployed' | 'funded' | 'delivered' | 'approved' | 'released' | 'disputed' | 'resolved',
+ *   as last read from the contract; work 'waiting' | 'running' | 'delivered' | 'failed' (the agent's run);
+ *   dispute_kind '' | 'quality' | 'agent_failed' | 'deadline' | 'review_elapsed';
+ *   client_amount TEXT, what a resolution assigned to the client before Trustless Work's fee ('' until then);
+ *   every *_at and deadline BIGINT Unix seconds (0 = not yet)
+ * tw_payment_txs        every transaction this API prepared for a payment: hash PK, step, signer,
+ *   status 'built' | 'success' | 'failed', created_at in fractional seconds, which orders the steps.
+ *   Only these are ever sent to Trustless Work.
+ */
+const trustlessWorkSchema = `
+CREATE TABLE IF NOT EXISTS tw_payments (
+    id TEXT PRIMARY KEY,
+    client TEXT NOT NULL,
+    handle TEXT NOT NULL,
+    task_text TEXT NOT NULL,
+    amount TEXT NOT NULL,
+    service_provider TEXT NOT NULL,
+    receiver TEXT NOT NULL,
+    resolver TEXT NOT NULL,
+    platform TEXT NOT NULL,
+    delivery_seconds BIGINT NOT NULL,
+    review_seconds BIGINT NOT NULL,
+    contract_id TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'draft',
+    work TEXT NOT NULL DEFAULT 'waiting',
+    output TEXT NOT NULL DEFAULT '',
+    evidence_hash TEXT NOT NULL DEFAULT '',
+    evidence_json TEXT NOT NULL DEFAULT '',
+    deliverable BYTEA,
+    dispute_kind TEXT NOT NULL DEFAULT '',
+    dispute_reason TEXT NOT NULL DEFAULT '',
+    resolution_note TEXT NOT NULL DEFAULT '',
+    resolved_by TEXT NOT NULL DEFAULT '',
+    client_amount TEXT NOT NULL DEFAULT '',
+    created_at BIGINT NOT NULL,
+    funded_at BIGINT NOT NULL DEFAULT 0,
+    deadline BIGINT NOT NULL DEFAULT 0,
+    delivered_at BIGINT NOT NULL DEFAULT 0,
+    disputed_at BIGINT NOT NULL DEFAULT 0,
+    closed_at BIGINT NOT NULL DEFAULT 0,
+    checked_at BIGINT NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_tw_payments_client ON tw_payments(client);
+CREATE INDEX IF NOT EXISTS idx_tw_payments_status ON tw_payments(status);
+
+CREATE TABLE IF NOT EXISTS tw_payment_txs (
+    hash TEXT PRIMARY KEY,
+    payment_id TEXT NOT NULL,
+    step TEXT NOT NULL,
+    signer TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'built',
+    created_at DOUBLE PRECISION NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_tw_payment_txs_payment ON tw_payment_txs(payment_id);
+`;
+
 export const marketplaceMigrations: MigrationSet = {
   module: 'marketplace',
   migrations: [
     { name: '0001_initial_schema', sql: initialSchema },
     { name: '0002_escrow_v2', sql: escrowV2Schema },
+    { name: '0003_trustless_work', sql: trustlessWorkSchema },
   ],
 };
 
 /** Each statement on its own, for test databases that do not take multi-statement queries. */
 export function marketplaceSchemaStatements(): string[] {
-  return [initialSchema, escrowV2Schema]
+  return [initialSchema, escrowV2Schema, trustlessWorkSchema]
     .join('\n')
     .split(';')
     .map((statement) => statement.trim())

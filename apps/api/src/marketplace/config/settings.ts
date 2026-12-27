@@ -1,4 +1,4 @@
-import { Networks } from '@stellar/stellar-sdk';
+import { Asset, Networks, StrKey } from '@stellar/stellar-sdk';
 import { ValueError } from '@/marketplace/common/py';
 
 /**
@@ -68,6 +68,33 @@ export interface EscrowV2Settings {
   authAudiences: string[];
 }
 
+/**
+ * Payments held by Trustless Work (https://docs.trustlesswork.com), one Stellar contract per payment.
+ *
+ * The client signs the deploy, the deposit, the approval and the release. Secrets are read where they are used
+ * and never kept here: `TRUSTLESS_WORK_API_KEY` and `TRUSTLESS_WORK_RESOLVER_SECRET_KEY`, the key that splits a
+ * disputed payment.
+ */
+export interface TrustlessWorkSettings {
+  apiUrl: string;
+  /** Issuer (G...) of the USDC the payments hold. */
+  usdcIssuer: string;
+  /** The same USDC as a contract (C...), which is what the payment contracts store. */
+  usdcContract: string;
+  /** Public address in the platform role. It charges 0 %, and no server holds its key. */
+  platformAddress: string | null;
+  /** Code hashes (hex) a new payment contract may run. Empty: any code Trustless Work deploys is accepted. */
+  wasmHashes: string[];
+  /** Time the agent has to deliver, from the deposit. Past it the client gets the money back. */
+  deliverySeconds: number;
+  /** Time the client has to approve or dispute a delivery. */
+  reviewSeconds: number;
+  /** Pay the agent when the review time passes with no answer from the client. */
+  releaseAfterReview: boolean;
+  keeperIntervalSeconds: number;
+  keeperMaxPerCycle: number;
+}
+
 export interface MarketplaceSettings {
   stellar: StellarSettings;
   x402: X402Settings;
@@ -96,6 +123,7 @@ export interface MarketplaceSettings {
    * the rightmost `X-Forwarded-For` entry, then the socket address.
    */
   rateLimitIpHeader: string;
+  trustlessWork: TrustlessWorkSettings;
 }
 
 export const MARKETPLACE_SETTINGS = Symbol('MARKETPLACE_SETTINGS');
@@ -115,6 +143,18 @@ export const TESTNET_DEFAULTS = {
   /** Circle's testnet USDC (USDC:GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5), the v2 escrow's token. */
   escrowV2Token: 'CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA',
 } as const;
+
+/** Trustless Work's hosts and Circle's USDC issuer on each network. */
+export const TRUSTLESS_WORK_DEFAULTS: Record<StellarNetwork, { apiUrl: string; usdcIssuer: string }> = {
+  testnet: {
+    apiUrl: 'https://dev.api.trustlesswork.com',
+    usdcIssuer: 'GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5',
+  },
+  public: {
+    apiUrl: 'https://api.trustlesswork.com',
+    usdcIssuer: 'GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN',
+  },
+};
 
 export const DEFAULT_AUTH_AUDIENCES = ['https://agentbrujula.com', 'https://app.agentbrujula.com'];
 
@@ -272,12 +312,42 @@ export function loadEscrowV2Settings(stellar: StellarSettings, env: Env = proces
   };
 }
 
+export function loadTrustlessWorkSettings(stellar: StellarSettings, env: Env = process.env): TrustlessWorkSettings {
+  const defaults = TRUSTLESS_WORK_DEFAULTS[stellar.network];
+  const usdcIssuer = getenv(env, 'TRUSTLESS_WORK_USDC_ISSUER', '') || defaults.usdcIssuer;
+  if (!StrKey.isValidEd25519PublicKey(usdcIssuer)) throw new ValueError('TRUSTLESS_WORK_USDC_ISSUER is not a Stellar account');
+  const platformAddress = getenv(env, 'TRUSTLESS_WORK_PLATFORM_ADDRESS', '').trim() || null;
+  if (platformAddress && !StrKey.isValidEd25519PublicKey(platformAddress)) {
+    throw new ValueError('TRUSTLESS_WORK_PLATFORM_ADDRESS is not a Stellar account');
+  }
+  const wasmHashes = getenv(env, 'TRUSTLESS_WORK_WASM_HASHES', '')
+    .split(',')
+    .map((value) => value.trim().toLowerCase())
+    .filter(Boolean);
+  if (wasmHashes.some((hash) => !/^[0-9a-f]{64}$/.test(hash))) {
+    throw new ValueError('TRUSTLESS_WORK_WASM_HASHES must be SHA-256 hashes in hex, separated by commas');
+  }
+  return {
+    apiUrl: (getenv(env, 'TRUSTLESS_WORK_API_URL', '') || defaults.apiUrl).replace(/\/+$/, ''),
+    usdcIssuer,
+    usdcContract: new Asset('USDC', usdcIssuer).contractId(stellar.passphrase),
+    platformAddress,
+    wasmHashes,
+    deliverySeconds: pyInt(env, 'TRUSTLESS_WORK_DELIVERY_SECONDS', '3600'),
+    reviewSeconds: pyInt(env, 'TRUSTLESS_WORK_REVIEW_SECONDS', '86400'),
+    releaseAfterReview: getenv(env, 'TRUSTLESS_WORK_RELEASE_AFTER_REVIEW', 'false').toLowerCase() === 'true',
+    keeperIntervalSeconds: pyFloat(env, 'TRUSTLESS_WORK_KEEPER_INTERVAL_SECONDS', '60'),
+    keeperMaxPerCycle: pyInt(env, 'TRUSTLESS_WORK_KEEPER_MAX_PER_CYCLE', '5'),
+  };
+}
+
 export function loadMarketplaceSettings(env: Env = process.env): MarketplaceSettings {
   const stellar = loadStellarSettings(env);
   return {
     stellar,
     x402: loadX402Settings(stellar, env),
     escrowV2: loadEscrowV2Settings(stellar, env),
+    trustlessWork: loadTrustlessWorkSettings(stellar, env),
     legacyWalletChallenges: getenv(env, 'LEGACY_WALLET_CHALLENGES', 'true').toLowerCase() === 'true',
     maxA2aTaskWords: pyInt(env, 'MAX_A2A_TASK_WORDS', '5000'),
     maxA2aEstimatedUsdc: pyFloat(env, 'MAX_A2A_ESTIMATED_USDC', '5.00'),

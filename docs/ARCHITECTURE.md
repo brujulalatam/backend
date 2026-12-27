@@ -84,6 +84,13 @@ user's wallet and relays signed ones; it never signs for a client, an owner or a
 verifier and escrow pages read state from Stellar RPC directly. Routes, flows and migration flags:
 [`ESCROW_V2.md`](ESCROW_V2.md).
 
+## Contract A3: dashboard ↔ payments held by Trustless Work (`/api/payments`)
+
+The payment provider the dashboard hires with. One Trustless Work V1 contract per job, deployed, funded, approved and
+released by the client's wallet; the API prepares and relays those transactions, runs the agent, signs its delivery and
+returns the money when the agent fails. Admins decide disputes with their GitHub session (`CODE_REVIEW_ADMIN_IDS`).
+Routes, states and trust: [`TRUSTLESS_WORK.md`](TRUSTLESS_WORK.md).
+
 ## Contract B: dashboard ↔ code review API
 
 Served by `CodeReviewModule` under `https://api.agentbrujula.com/v1/code-review`. The dashboard calls it from its

@@ -48,25 +48,23 @@ export class SchedulerService implements OnApplicationBootstrap, OnApplicationSh
   }
 
   async reap(): Promise<void> {
-    try {
-      const count = await this.queue.reapExpired();
-      if (count > 0) this.logger.warn(`${count} job(s) lost their worker and went back to the queue`);
-    } catch (error) {
-      this.logger.warn(`could not reap expired leases: ${(error as Error).message}`);
-    }
+    const count = await this.queue.reapExpired().catch((error: Error) => {
+      this.logger.warn(`could not reap expired leases: ${error.message}`);
+      return 0;
+    });
+    if (count > 0) this.logger.warn(`${count} job(s) lost their worker and went back to the queue`);
   }
 
   async tick(): Promise<void> {
-    try {
-      for (const schedule of SCHEDULES) {
-        if (await this.claim(schedule.name, schedule.everyMs)) await this.queue.enqueue({ ...schedule.job, payload: { ...schedule.job.payload } });
-      }
-      if (await this.claim(PRUNE.name, PRUNE.everyMs)) {
-        await Promise.all([this.queue.prune(), this.deliveries.prune(), this.sessions.prune(), this.grants.prune(), this.state.prune()]);
-      }
-    } catch (error) {
-      this.logger.warn(`scheduled work failed: ${(error as Error).message}`);
+    await this.runDue().catch((error: Error) => this.logger.warn(`scheduled work failed: ${error.message}`));
+  }
+
+  private async runDue(): Promise<void> {
+    for (const schedule of SCHEDULES) {
+      if (await this.claim(schedule.name, schedule.everyMs)) await this.queue.enqueue({ ...schedule.job, payload: { ...schedule.job.payload } });
     }
+    if (!(await this.claim(PRUNE.name, PRUNE.everyMs))) return;
+    await Promise.all([this.queue.prune(), this.deliveries.prune(), this.sessions.prune(), this.grants.prune(), this.state.prune()]);
   }
 
   /** True for the one caller that finds the schedule due (never run, or last run `everyMs` ago). */

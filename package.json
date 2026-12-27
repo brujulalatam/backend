@@ -10,6 +10,7 @@
   },
   "workspaces": [
     "libs/database",
+    "libs/http",
     "libs/code-review",
     "pods/*",
     "apps/mcp-meta",
@@ -17,7 +18,7 @@
     "apps/drun"
   ],
   "scripts": {
-    "build:libs": "npm run build -w libs/database -w libs/code-review",
+    "build:libs": "npm run build -w libs/database -w libs/http -w libs/code-review",
     "build": "npm run build --workspaces --if-present",
     "typecheck": "npm run build:libs && npm run typecheck --workspaces --if-present",
     "lint": "eslint .",

@@ -1,4 +1,6 @@
 export { AccessService, type Person } from '@/access/access.service';
+export { AdminGuard, ApprovedPersonGuard, CurrentPerson, PersonGuard } from '@/access/person.guard';
+export { ADMIN, APPROVED_PERSON, BOT, PERSON } from '@/access/policies';
 export { CodeReviewModule } from '@/code-review.module';
 export { codeReviewMigrations } from '@/migrations';
 export { type CodeReviewConfig, loadCodeReviewConfig } from '@/config';

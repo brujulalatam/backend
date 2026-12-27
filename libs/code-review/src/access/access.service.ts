@@ -1,15 +1,17 @@
 import { Inject, Injectable } from '@nestjs/common';
-import { AccessStore } from '@/access/access.store';
+import { ApiError } from '@brujula/http';
+import { AccessStore, type LinkedWallet } from '@/access/access.store';
 import { type SessionKeys, deriveSessionKeys } from '@/auth/crypto';
-import { SessionsStore } from '@/auth/sessions.store';
+import { type SessionContext, SessionsStore } from '@/auth/sessions.store';
 import type { CodeReviewConfig } from '@/config';
-import { notConfigured } from '@/errors';
 import { CODE_REVIEW_CONFIG } from '@/tokens';
 import type { AccessStatus, WebUser } from '@/types';
 
 export interface Person {
   user: WebUser;
   status: AccessStatus;
+  /** Their session here, with their GitHub token for this request only. */
+  session: SessionContext;
 }
 
 /**
@@ -31,10 +33,10 @@ export class AccessService {
 
   /** Whose GitHub session a bearer token is, or null when it is none. */
   async person(token: string | null | undefined): Promise<Person | null> {
-    if (!this.keys) throw notConfigured();
+    if (!this.keys) throw new ApiError('not_configured');
     if (!token || token.length > 200) return null;
     const session = await this.sessions.authenticate(token, this.keys);
-    return session ? { user: session.user, status: await this.access.status(session.user.id) } : null;
+    return session ? { user: session.user, status: await this.access.status(session.user.id), session } : null;
   }
 
   /** Whether a GitHub user is one of `CODE_REVIEW_ADMIN_IDS`. */
@@ -45,6 +47,15 @@ export class AccessService {
   /** The caller must have proven control of both the GitHub account and the wallet. */
   linkWallet(userId: number, wallet: string): Promise<void> {
     return this.access.linkWallet(userId, wallet);
+  }
+
+  /** False when the wallet is not of this person. */
+  unlinkWallet(userId: number, wallet: string): Promise<boolean> {
+    return this.access.unlinkWallet(userId, wallet);
+  }
+
+  wallets(userId: number): Promise<LinkedWallet[]> {
+    return this.access.wallets(userId);
   }
 
   walletApproved(wallet: string): Promise<boolean> {

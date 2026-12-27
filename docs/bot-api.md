@@ -1,4 +1,4 @@
-# Bot API (Contract C)
+# The bot's side of the API
 
 How the Lyzard bot (`brujulalatam/bot`) and the backend (`@brujula/code-review` in `apps/api`) talk. The bot has
 no HTTP server and no database: GitHub sends webhooks to the backend, the backend turns them into jobs in Postgres,
@@ -8,27 +8,26 @@ result back here.
 ```
 GitHub ──webhook──▶ POST /v1/github/webhooks ──▶ code_review_deliveries + code_review_jobs (github.event)
                                                           │
-bot ◀──── POST /v1/bot/jobs/next (long poll) ─────────────┘
-bot ──── replays the delivery through Lyzard's handlers ──▶ POST /v1/bot/jobs (pr.review, pr.merge, ...)
-bot ──── reports, routing memory, spend, statuses ───────▶ /v1/bot/*
-dashboard ──▶ /v1/code-review/* ──▶ jobs (pr.review-request, repo.project, repo.fix) + reports from Postgres
+bot ◀──── POST /api/v2/bot/jobs/leases (waits) ──────────┘
+bot ──── replays the delivery through Lyzard's handlers ──▶ POST /api/v2/bot/jobs (pr.review, pr.merge, ...)
+bot ──── reports, routing memory, spend, statuses ───────▶ /api/v2/bot/*
+dashboard ──▶ /api/v2/repositories/* ──▶ jobs (pr.review-request, repo.project, repo.fix) + reports from Postgres
 ```
 
 Secrets stay where they are used. The backend has `GITHUB_WEBHOOK_SECRET`, the App's OAuth client, `BOT_API_KEY`
 and `CODE_REVIEW_SESSION_SECRET`. It never gets the App's private key, the Anthropic key or the Stellar writer
 secret, which only the bot has.
 
+What each address takes and answers is in the documentation of the API (`/api/docs`), and the list in
+[`API_V2.md`](API_V2.md). This guide has what an address alone does not say: how the queue behaves and who owns what.
+
 ## Authentication
 
-Every `/v1/bot/*` route needs `Authorization: Bearer ${BOT_API_KEY}`. The key is compared in constant time.
+Every `/api/v2/bot/*` address needs `Authorization: Bearer ${BOT_API_KEY}`, compared in constant time. A missing or wrong
+key gets 401 `bot_key_invalid`; without `BOT_API_KEY` on the backend, 503 `not_configured`.
 
-| Status | Body | When |
-| --- | --- | --- |
-| 401 | `{ "error": "unauthorized" }` | missing or wrong key |
-| 503 | `{ "error": "not-configured" }` | `BOT_API_KEY` is not set on the backend |
-
-Errors always come back as `{ "error": "<code>" }`. Bodies are JSON. The bot retries network errors, 5xx and 429
-with exponential backoff, and never retries other 4xx.
+The bot decides by `code`. It retries network errors, 5xx and 429 with exponential backoff, and never retries other
+4xx.
 
 ## Webhooks: `POST /v1/github/webhooks`
 
@@ -36,8 +35,8 @@ This route is called by GitHub, not by the bot. Set it as the GitHub App's webho
 `https://api.agentbrujula.com/v1/github/webhooks`.
 
 1. `X-Hub-Signature-256` is checked over the raw body with `GITHUB_WEBHOOK_SECRET`, in constant time. A bad
-   signature gets 401 `invalid-signature`.
-2. `ping` gets 202 `{ "status": "pong" }`.
+   signature gets 401 `webhook_signature_invalid`.
+2. `ping` gets 202, `{ "status": "pong" }` in `data`.
 3. The delivery is stored once per `X-GitHub-Delivery`. A redelivery gets 202 `{ "status": "duplicate" }`.
 4. If the event and action are ones Lyzard handles, a `github.event` job is queued in the same transaction and the
    route answers 202 `{ "status": "queued", "jobId": "..." }`. These are the handled events:
@@ -122,62 +121,21 @@ A job has this shape:
 | `sweep.branches` | backend scheduler, every 6 h | `sweep:branches` / `sweep` | `{}` (each repository is still swept at most once a day, see throttles) |
 | `sweep.labels` | bot, at startup | `sweep:labels` / `sweep` | `{}` |
 
-### `POST /v1/bot/jobs/next`
+### The life of a lease
 
-Request `{ "worker": "host-1234", "waitMs": 25000 }`. `waitMs` is capped at 25 000.
+- `POST /api/v2/bot/jobs/leases` with `{ worker, waitMs }` (25 000 at most) is held open while there is no work. It wakes up
+  at once when a job is queued in the same API process, and looks again every second otherwise. With nothing due it
+  answers `{ "job": null }`. If the bot hangs up after a job was leased for it but before the answer went out, the job is
+  given back without counting the attempt.
+- `POST …/:id/heartbeats` keeps it. 409 `lease_lost` means the lease expired and the job went back to the queue: the bot
+  stops sending heartbeats and lets the attempt finish, and its later `completion` or `failure` is refused.
+- `POST …/:id/completion` closes it. Sending it again with the same token is harmless.
+- `POST …/:id/failure` with `{ leaseToken, error, retry }` closes the attempt. `error` holds no secrets, 2000 characters at
+  most. It answers where the job went: `queued`, `dead` or `superseded`.
+- `POST /api/v2/bot/jobs` queues one. Besides `type` and `payload` it takes `serialKey`, `coalesce`, `delayMs` (24 h at most),
+  `debounce` (with `coalesce`), `maxAttempts` (1 to 10, 5 by default) and `dedupeKey`.
 
-- 200 `{ "job": Job }`: the job is leased to the caller.
-- 204: nothing became due within `waitMs`.
-
-The call is held open while there is no work. It wakes up at once when a job is queued in the same API process,
-and rechecks every second otherwise. If the bot hangs up after a job was leased for it but before the response
-went out, the job is given back without counting the attempt.
-
-### `POST /v1/bot/jobs/:id/heartbeat`
-
-Request `{ "leaseToken": "..." }`.
-
-- 200 `{ "leaseExpiresAt": "<ISO>" }`.
-- 409 `{ "error": "lease-lost" }`: the lease expired and the job was given to the queue again. The bot stops
-  heartbeating and lets the attempt finish. Its later `complete` or `fail` is refused.
-
-### `POST /v1/bot/jobs/:id/complete`
-
-Request `{ "leaseToken": "..." }`.
-
-- 200 `{ "status": "done" }`. Calling it again with the same token is harmless.
-- 409 `lease-lost`.
-
-### `POST /v1/bot/jobs/:id/fail`
-
-Request `{ "leaseToken": "...", "error": "<= 2000 chars, no secrets>", "retry": true }`.
-
-- 200 `{ "status": "queued" | "dead" | "superseded", "runAfter": "<ISO>" | null }`.
-- 409 `lease-lost`.
-
-### `POST /v1/bot/jobs`
-
-Enqueues a job. The request has these fields:
-
-```jsonc
-{
-  "type": "pr.review",          // /^[a-z][a-z0-9.-]{1,63}$/
-  "payload": { },               // a JSON object
-  "serialKey": "acme/app#7",    // optional
-  "coalesce": "review",         // optional
-  "delayMs": 30000,             // optional, up to 24 h
-  "debounce": true,             // optional, with coalesce
-  "maxAttempts": 3,             // optional, 1..10, default 5
-  "dedupeKey": "..."            // optional
-}
-```
-
-- 201 `{ "id": "...", "coalesced": false, "duplicate": false }`.
-
-### `GET /v1/bot/status`
-
-200 `{ "jobs": [{ type, status, count, oldest }], "workers": [WorkerInfo & { seenAt }] }`. It returns the counts
-of queued, running and dead jobs, and the workers seen in the last 5 minutes. Use it for operations.
+`GET /api/v2/bot/status` counts the queued, running and dead jobs and lists the workers of the last 5 minutes.
 
 ## Project reports
 
@@ -185,18 +143,15 @@ These replace Lyzard's `data/projects/<owner>/<repo>/<id>.json`. Reports are cre
 dashboard asks for a project review (`status: "queued"`). The bot only reads and updates them. A `ProjectReport`
 has the same shape as in Lyzard's `src/project/store.ts`.
 
-- `GET /v1/bot/reports/:id` → 200 `{ "report": ProjectReport }` | 404 `not-found`.
-- `PUT /v1/bot/reports/:id` with `{ "report": ProjectReport, "ledgerKey"?: "<64 hex>" }` → 200
-  `{ "status": "saved" }`.
-  - `id`, `owner`, `repo`, `branch`, `requestedBy`, `language` and `createdAt` keep their stored values.
-  - The bot sends the whole report on every progress step, in order.
-  - Once the report is recorded on Stellar, the bot sends `ledgerKey`, the hex of
-    `HMAC-SHA256(stateSecret, "lyzard:project:<owner>/<repo>@<id>")`. The backend then checks the record
-    without knowing the state secret: it reads `Record(ledgerKey)` from the PR-state contract and compares the
-    digest with `reportDigest(report)` (canonical JSON SHA-256, identical in both repositories).
-  - 409 `report-finished`: the stored report is already `done` or `failed`, for example because it was failed
-    after its worker vanished. Finished reports never change.
-  - 409 `repository-mismatch`, 400 `id-mismatch`, 404 `not-found`.
+- The bot reads one with `GET /api/v2/bot/reports/:id` and sends the whole report, in order, on every step with
+  `PUT /api/v2/bot/reports/:id` `{ report, ledgerKey? }`.
+- `id`, `owner`, `repo`, `branch`, `requestedBy`, `language` and `createdAt` keep their stored values.
+- Once the report is recorded on Stellar, the bot sends `ledgerKey`, the hex of
+  `HMAC-SHA256(stateSecret, "lyzard:project:<owner>/<repo>@<id>")`. The backend then checks the record without knowing
+  the state secret: it reads `Record(ledgerKey)` from the PR-state contract and compares the digest with
+  `reportDigest(report)` (canonical JSON SHA-256, identical in both repositories).
+- 409 `report_finished`: the stored report is already `done` or `failed`, for example because it was failed after its
+  worker vanished. Finished reports never change. 409 `repository_mismatch` and 400 `id_mismatch` are mistakes of the bot.
 
 The backend keeps the newest 30 reports per repository. One project review runs per repository at a time.
 
@@ -209,12 +164,9 @@ because their digest is on Stellar, so what happened to each finding is kept on 
 - The bot runs `repo.fix`. It changes the code on a new branch, opens one pull request against the report's branch
   with the `merge.hold_label` label (a person merges fixes), and Lyzard reviews that pull request like any other.
   Fixes of one repository run one at a time.
-- `GET /v1/bot/fixes/:id` → 200 `{ "fix": ReportFix, "report": ProjectReport }` | 404 `not-found`.
-- `PUT /v1/bot/fixes/:id` with `{ "fix": ReportFix }` → 200 `{ "status": "saved" }`.
-  - `id`, `reportId`, `owner`, `repo`, `scope`, `findingIds`, `requestedBy`, `language` and `createdAt` keep their
-    stored values.
-  - 409 `fix-finished`: the fix is already `done` or `failed`. Finished fixes never change.
-  - 409 `repository-mismatch`, 400 `id-mismatch`, 404 `not-found`.
+- The bot reads one with its report in `GET /api/v2/bot/fixes/:id` and saves it with `PUT /api/v2/bot/fixes/:id` `{ fix }`.
+  `id`, `reportId`, `owner`, `repo`, `scope`, `findingIds`, `requestedBy`, `language` and `createdAt` keep their stored values, and
+  a finished fix never changes (409 `fix_finished`).
 - `ReportFix`: `{ id, reportId, owner, repo, scope: "finding" | "all", findingIds, status: "queued" | "running" |
   "done" | "failed", requestedBy, language, createdAt, finishedAt, error, progress: { part, parts } | null,
   pull: { number, url, branch } | null, outcomes: [{ findingId, status: "fixed" | "human" | "not-a-problem" |
@@ -228,28 +180,27 @@ because their digest is on Stellar, so what happened to each finding is kept on 
 This replaces Lyzard's `data/routing.json`. Each scope is `owner/repo|task` (lowercase repository) and holds the
 `ScopeStats` the bot's `RoutingMemory` uses.
 
-- `GET /v1/bot/routing?scope=<scope>` → 200 `{ "stats": ScopeStats | null, "revision": 0 }`. Revision 0 means
-  the scope was never saved.
-- `PUT /v1/bot/routing` with `{ "scope", "stats", "revision" }` → 200 `{ "revision": n + 1 }` when `revision` is
-  still the stored one. Otherwise 409 `revision-mismatch`, and the bot reads again and retries, up to 3 times.
-  The backend keeps the 1000 most recently updated scopes.
+- `GET /api/v2/bot/routing?scope=<scope>` answers `{ stats, revision }`. Revision 0 means the scope was never saved.
+- `PUT /api/v2/bot/routing` with `{ scope, stats, revision }` saves only over the revision it was read from. Otherwise 409
+  `revision_mismatch`, and the bot reads again and retries, up to 3 times. The backend keeps the 1000 most recently
+  updated scopes.
 
 ## Daily spend
 
 This replaces Lyzard's in-memory budget, so every worker shares one `LYZARD_DAILY_BUDGET_USD`.
 
-- `GET /v1/bot/spend` → `{ "day": "YYYY-MM-DD", "spentUsd": 1.23 }` for the current UTC day.
-- `POST /v1/bot/spend` with `{ "usd": 0.05 }` → the new total. The increment is atomic.
+- `GET /api/v2/bot/spend` answers `{ day, spentUsd }` of the current UTC day.
+- `POST /api/v2/bot/spend` with `{ usd }` adds to it, atomically, and answers the new total. It counts each time it is sent.
 
 ## Throttles
 
 These are claims for periodic work, for example the daily branch sweep of each repository
 (`branch-sweep:<owner/repo>`).
 
-- `POST /v1/bot/throttles/claim` with `{ "key", "intervalMs" }` → `{ "claimed": true }` when the key was never
-  claimed or was last claimed more than `intervalMs` ago. Exactly one caller wins.
-- `POST /v1/bot/throttles/release` with `{ "key" }` → 204. This forgets the claim, for example when the sweep
-  failed or the repository turned it off.
+- `POST /api/v2/bot/throttles/claims` with `{ key, intervalMs }` answers `{ claimed: true }` when the key was never claimed or
+  was last claimed more than `intervalMs` ago. Exactly one caller wins.
+- `POST /api/v2/bot/throttles/releases` with `{ key }` forgets the claim, for example when the sweep failed or the
+  repository turned it off.
 
 ## Installations and the waitlist
 
@@ -260,15 +211,15 @@ The GitHub App is public, so anyone can install it, but Lyzard only works for pe
 - Deliveries of any other installation answer 202 `{ "status": "not-approved" }` and queue no job, so they cost
   nothing. They are not replayed after an approval: the next event on the pull request is the first one reviewed.
 - Reviews, project reports and fixes asked for from the dashboard need an enabled installation too: 403
-  `installation-not-approved` otherwise, even for an approved person.
+  `installation_not_approved` otherwise, even for an approved person.
 - Whoever installs the App joins the waitlist, even without signing in to the dashboard.
-- `GET /v1/bot/installations` → `{ "enabled": [1, 2] }`. The bot's sweeps skip every other installation.
+- `GET /api/v2/bot/installations` answers the enabled ones. The bot's sweeps skip every other installation.
 - Approving someone queues `sweep.labels`, which gives their repositories the review label.
 
-## Acting as a person: `POST /v1/bot/users/:id/token`
+## Acting as a person: `POST /api/v2/bot/people/:id/tokens`
 
 Lyzard opens the pull request a person asked for (an option they ticked) as that person. `:id` is their numeric
-GitHub id. Answers 200 `{ "token", "login" }`, or 404 `not-authorized` when they never signed in to the dashboard,
+GitHub id. Answers 201 with `{ token, login }`, or 404 `user_token_not_found` when they never signed in to the dashboard,
 are blocked, or GitHub refused to renew their grant (for example because they revoked the App): the bot then opens
 the pull request as itself. A token that has not expired yet is returned without asking GitHub, so it may already be
 revoked: when GitHub answers 401 with it, the bot opens the pull request as itself too.
@@ -284,7 +235,7 @@ revoked: when GitHub answers 401 with it, the bot opens the pull request as itse
 After every dashboard comment save, the bot sends a summary of Lyzard's state on that pull request. The dashboard
 shows it next to open pull requests.
 
-- `PUT /v1/bot/pulls/status` with a `PullStatus` → 204. The latest summary per pull request is kept, with these
+- `PUT /api/v2/bot/pulls/status` with a `PullStatus`. The latest summary per pull request is kept, with these
   fields:
 
 ```jsonc
@@ -303,7 +254,7 @@ state stays in the signed dashboard comment, which is anchored on Stellar as bef
 
 ## Worker registry
 
-- `POST /v1/bot/workers/heartbeat` → 204. Each worker sends it every 60 s with these fields:
+- `PUT /api/v2/bot/workers`. Each worker sends it every 60 s with these fields:
 
 ```jsonc
 { "worker": "host-1234", "appSlug": "lyzard", "model": "…", "ledger": "testnet" | "off",
@@ -342,77 +293,8 @@ Set `CODE_REVIEW_SCHEDULER=off` to disable the timers, for example in tests.
 | `API_PUBLIC_URL` | the OAuth callback base, e.g. `https://api.agentbrujula.com` |
 | `CODE_REVIEW_STELLAR_NETWORK`, `CODE_REVIEW_STELLAR_RPC_URL`, `CODE_REVIEW_STELLAR_CONTRACT_ID` | read-only report record checks, no secret (prefixed so they never clash with the marketplace's `STELLAR_*`) |
 
-A missing variable turns off only its routes, which answer 503 `not-configured`, and a warning is logged at
+A missing variable turns off only its routes, which answer 503 `not_configured`, and a warning is logged at
 startup. Without `CODE_REVIEW_ADMIN_IDS` sign-in works but nobody can approve the waitlist.
 
 **Bot:** `BACKEND_URL` and `BOT_API_KEY`, plus the GitHub App id and key, `ANTHROPIC_API_KEY`, the Stellar writer
 secret and `LYZARD_STATE_SECRET`. See the bot's `.env.example`.
-
-## Appendix: Contract B shapes (`/v1/code-review/*`)
-
-The routes are listed in `docs/ARCHITECTURE.md`. These are the details the dashboard needs:
-
-- **Session.**
-  - The bearer token comes from `POST /auth/ticket` (see Sign-in below). Only its SHA-256 is stored.
-  - It is valid until `expiresAt`: as long as the user's GitHub token, at most 8 h.
-  - A GitHub 401 on any call ends the session, and the route answers 401 `unauthorized`.
-  - Ticket redemption and the sign-in redirects are rate limited per address (30 and 20 per minute), with 429
-    `rate-limited`.
-- **Sign-in.** Each ticket is bound to the browser that started sign-in, against login CSRF: otherwise an
-  attacker could start sign-in with their own account and send a victim the `auth/complete?ticket=…` link.
-  1. The dashboard starts sign-in from its own route. That route generates a nonce (base64url, at least 32
-     random bytes), stores it in a dashboard-origin httpOnly cookie, and redirects to
-     `GET /auth/github?returnTo=/code-review/...&nonce=<nonce>`.
-     - A missing or weak nonce (not base64url, or shorter than 43 characters) gets 400 `invalid-nonce`.
-     - An unsafe `returnTo`, such as `//evil`, `/\evil` or `/.//evil`, becomes `/code-review`.
-  2. The API seals `{ state, returnTo, sha256(nonce) }` into the `cr_oauth` cookie (path `/v1/code-review/auth`,
-     HttpOnly, SameSite=Lax, 10 min) and redirects to GitHub.
-  3. The callback stores `sha256(nonce)` with the one-time ticket, then 303-redirects to
-     `${DASHBOARD_URL}/code-review/auth/complete?ticket=…&returnTo=…`. On failure it redirects to
-     `${DASHBOARD_URL}/code-review?notice=sign-in-failed`.
-  4. The dashboard server sends `POST /auth/ticket` with `{ "ticket": "…", "nonce": "<from its cookie>" }`.
-     The ticket is redeemed only when `sha256(nonce)` matches, compared in constant time.
-     - Success: 200 `{ token, expiresAt, user }`.
-     - Another browser's nonce: 400 `invalid-ticket`. The ticket is used up and its session revoked.
-     - Unknown, used or expired ticket: 401 `unauthorized`.
-     - Missing fields: 400 `invalid-request`.
-  5. `POST /auth/logout` → 204.
-- **Client address for rate limits.** Only `X-Real-IP` is read, falling back to the socket address. In
-  production the API listens on 127.0.0.1 behind nginx, which always overwrites `X-Real-IP` with the real
-  client address, trusting only Cloudflare's ranges through its realip module. `CF-Connecting-IP` and
-  `X-Forwarded-For` are ignored because clients can set them.
-- **`WebUser`** `{ id, login, name, avatarUrl }`.
-- **Access.** Signing in puts a person on the waitlist; `CODE_REVIEW_ADMIN_IDS` are always approved.
-  - `GET /me` → `{ user, access: { status: "pending" | "approved" | "blocked", admin, pending } }`, open to everyone
-    signed in. `pending` is how many people are waiting, 0 for non-admins.
-  - Every other data route answers 403 `not-approved` unless the person is approved, checked on each request.
-  - Admins only (403 `forbidden` otherwise): `GET /access` → `{ people: AccessPerson[] }`, those waiting first, and
-    `POST /access/:userId` with `{ "status": "approved" | "blocked" }` → `{ status }` (404 for an unknown person,
-    409 `is-admin` for an admin).
-- **`WebRepo`** `{ installationId, owner, name, private, archived, description, defaultBranch, canWrite, htmlUrl }`.
-  `canWrite` means admin, maintain or push permission.
-- **`GET /repos`** → `{ repos: WebRepo[], appSlug, installUrl }`. These are the repositories where the App is
-  installed and the user has access, listed with the user's own token.
-- **`GET /repos/:owner/:repo`** → `RepositoryView` with these fields:
-  - `repo`;
-  - `branches`: the default branch first;
-  - `pulls`: open pull requests, each a `WebPull` (`{ number, title, author, headRef, draft, updatedAt, htmlUrl }`)
-    plus `lyzard: PullStatus | null`;
-  - `reports`: newest first, at most 30;
-  - `maxContextChars`: 1 200 000, the default project budget.
-- **`POST /repos/:owner/:repo/pulls/:number/review`** → 202 `{ status: "queued" }`. Errors are 403 `no-write` or
-  `installation-not-approved` and 404 `not-found`.
-- **`POST /repos/:owner/:repo/projects`** with `{ branch, language?: "en" | "es" }` → 202
-  `{ reportId, status: "queued" | "running" }`.
-  - `language` defaults to the first `Accept-Language` tag.
-  - One project review runs per repository at a time: while one is queued or running, its report is returned
-    instead.
-  - Errors are 400 `unknown-branch`, 403 `no-write` or `installation-not-approved` and 404 `not-found`.
-- **`GET /repos/:owner/:repo/reports/:id`** → `{ report: ProjectReport, anchor: "verified" | "mismatch" |
-  "unrecorded" | null, fixes: ReportFix[] }` (fixes newest first). `null` means the report is unfinished or the ledger could not be read. Checks are cached
-  for 5 min.
-- **`POST /repos/:owner/:repo/reports/:id/fixes`** with `{ findingId?: string }` → 202 `{ fix: ReportFix }`.
-  - Without `findingId`, every finding of the report that no fix covers yet (see Report fixes).
-  - Errors are 403 `no-write` or `installation-not-approved`, 404 `not-found` and `unknown-finding`,
-    409 `report-not-done` and `nothing-to-fix`.
-- **GitHub failures** other than 401 and 404 answer 502 `github-unavailable`.

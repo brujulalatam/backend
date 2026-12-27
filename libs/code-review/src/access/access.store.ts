@@ -6,15 +6,49 @@ import { CODE_REVIEW_CONFIG } from '@/tokens';
 import type { AccessPerson, AccessStatus, WebUser } from '@/types';
 import { type Delivery, deliveryAction, deliveryInstallation } from '@/webhooks/events';
 
-/** People the admin list shows at most, those waiting first. */
-const MAX_PEOPLE = 500;
-
 interface Account {
   id: number;
   login: string;
   type: string;
   avatarUrl: string;
 }
+
+export interface LinkedWallet {
+  wallet: string;
+  linkedAt: Date;
+}
+
+export interface PeopleFilter {
+  status?: AccessStatus;
+  limit: number;
+  offset: number;
+}
+
+interface PersonRow {
+  user_id: string;
+  login: string;
+  name: string | null;
+  avatar_url: string;
+  status: AccessStatus;
+  requested_at: Date;
+  decided_at: Date | null;
+  decided_by: string | null;
+  installations: string[];
+}
+
+const SELECT_PEOPLE = `SELECT a.*, ARRAY(
+    SELECT i.account_login FROM code_review_installations i
+    WHERE a.user_id IN (i.account_id, i.installed_by) ORDER BY i.account_login
+  ) AS installations FROM code_review_access a`;
+
+const toPerson = (row: PersonRow): AccessPerson => ({
+  user: { id: Number(row.user_id), login: row.login, name: row.name, avatarUrl: row.avatar_url },
+  status: row.status,
+  requestedAt: row.requested_at.toISOString(),
+  decidedAt: row.decided_at?.toISOString() ?? null,
+  decidedBy: row.decided_by,
+  installations: row.installations,
+});
 
 function account(value: unknown): Account | null {
   if (!value || typeof value !== 'object') return null;
@@ -69,34 +103,22 @@ export class AccessStore {
   }
 
   /** Everyone but the admins, those waiting first, with the accounts each one installed Lyzard on. */
-  async people(): Promise<AccessPerson[]> {
-    const result = await this.pool.query<{
-      user_id: string;
-      login: string;
-      name: string | null;
-      avatar_url: string;
-      status: AccessStatus;
-      requested_at: Date;
-      decided_at: Date | null;
-      decided_by: string | null;
-      installations: string[];
-    }>(
-      `SELECT a.*, ARRAY(
-         SELECT i.account_login FROM code_review_installations i
-         WHERE a.user_id IN (i.account_id, i.installed_by) ORDER BY i.account_login
-       ) AS installations
-       FROM code_review_access a WHERE a.user_id <> ALL($1::bigint[])
-       ORDER BY (a.status = 'pending') DESC, COALESCE(a.decided_at, a.requested_at) DESC LIMIT $2`,
-      [this.admins, MAX_PEOPLE],
-    );
-    return result.rows.map((row) => ({
-      user: { id: Number(row.user_id), login: row.login, name: row.name, avatarUrl: row.avatar_url },
-      status: row.status,
-      requestedAt: row.requested_at.toISOString(),
-      decidedAt: row.decided_at?.toISOString() ?? null,
-      decidedBy: row.decided_by,
-      installations: row.installations,
-    }));
+  async people(filter: PeopleFilter): Promise<{ items: AccessPerson[]; total: number }> {
+    const where = `a.user_id <> ALL($1::bigint[]) AND ($2::text IS NULL OR a.status = $2)`;
+    const [rows, total] = await Promise.all([
+      this.pool.query<PersonRow>(
+        `${SELECT_PEOPLE} WHERE ${where}
+         ORDER BY (a.status = 'pending') DESC, COALESCE(a.decided_at, a.requested_at) DESC, a.user_id LIMIT $3 OFFSET $4`,
+        [this.admins, filter.status ?? null, filter.limit, filter.offset],
+      ),
+      this.pool.query<{ count: number }>(`SELECT count(*)::int AS count FROM code_review_access a WHERE ${where}`, [this.admins, filter.status ?? null]),
+    ]);
+    return { items: rows.rows.map(toPerson), total: total.rows[0]?.count ?? 0 };
+  }
+
+  async find(userId: number): Promise<AccessPerson | null> {
+    const result = await this.pool.query<PersonRow>(`${SELECT_PEOPLE} WHERE a.user_id = $1`, [userId]);
+    return result.rows[0] ? toPerson(result.rows[0]) : null;
   }
 
   /** False when nobody with that id ever asked for access. */
@@ -115,6 +137,21 @@ export class AccessStore {
        ON CONFLICT (wallet) DO UPDATE SET user_id = EXCLUDED.user_id, linked_at = now()`,
       [wallet, userId],
     );
+  }
+
+  /** False when the wallet is not of this person. */
+  async unlinkWallet(userId: number, wallet: string): Promise<boolean> {
+    const result = await this.pool.query('DELETE FROM code_review_access_wallets WHERE wallet = $1 AND user_id = $2', [wallet, userId]);
+    return (result.rowCount ?? 0) > 0;
+  }
+
+  /** The wallets of a person, the last one linked first. */
+  async wallets(userId: number): Promise<LinkedWallet[]> {
+    const result = await this.pool.query<{ wallet: string; linked_at: Date }>(
+      'SELECT wallet, linked_at FROM code_review_access_wallets WHERE user_id = $1 ORDER BY linked_at DESC, wallet',
+      [userId],
+    );
+    return result.rows.map((row) => ({ wallet: row.wallet, linkedAt: row.linked_at }));
   }
 
   async walletApproved(wallet: string): Promise<boolean> {

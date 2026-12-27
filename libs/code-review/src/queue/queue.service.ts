@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { Inject, Injectable } from '@nestjs/common';
-import { PG_POOL } from '@brujula/database';
+import { inTransaction, PG_POOL } from '@brujula/database';
 import type { Pool, PoolClient } from 'pg';
 
 /** How long a lease lasts without a heartbeat. The bot extends it every 30 seconds. */
@@ -348,31 +348,17 @@ export class QueueService {
   }
 
   /** A newer job with the same coalescing key can appear between the check and the update: try again. */
-  private async retryOnUniqueViolation<T>(run: () => Promise<T>): Promise<T> {
-    for (let attempt = 1; ; attempt += 1) {
-      try {
-        return await run();
-      } catch (error) {
-        if ((error as { code?: string }).code !== UNIQUE_VIOLATION || attempt >= 3) throw error;
-      }
-    }
+  private retryOnUniqueViolation<T>(run: () => Promise<T>, attempts = 3): Promise<T> {
+    return run().catch((error: unknown) => {
+      if ((error as { code?: string }).code !== UNIQUE_VIOLATION || attempts <= 1) throw error;
+      return this.retryOnUniqueViolation(run, attempts - 1);
+    });
   }
 
   private async withTransaction<T>(db: Queryable | undefined, work: (client: Queryable) => Promise<T>): Promise<T> {
     // Inside a caller's transaction the caller owns BEGIN/COMMIT.
     if (db && 'release' in db) return work(db);
-    const client = await this.pool.connect();
-    try {
-      await client.query('BEGIN');
-      const result = await work(client);
-      await client.query('COMMIT');
-      return result;
-    } catch (error) {
-      await client.query('ROLLBACK').catch(() => undefined);
-      throw error;
-    } finally {
-      client.release();
-    }
+    return inTransaction(this.pool, work);
   }
 }
 

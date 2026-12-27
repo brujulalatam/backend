@@ -1,5 +1,5 @@
 import { Inject, Injectable } from '@nestjs/common';
-import { PG_POOL } from '@brujula/database';
+import { inTransaction, PG_POOL } from '@brujula/database';
 import type { Pool, PoolClient } from 'pg';
 import { newReportId, repoKey } from '@/reports/report';
 import type { FixChoice, ProjectReport, ReportFix } from '@/types';
@@ -75,6 +75,29 @@ export function choiceFor(fixes: ReportFix[], findingId: string, pick: FixPick):
   return null;
 }
 
+function newFix({ report, request, requestedBy }: NewFix, findingIds: string[], choice: FixChoice | null): ReportFix {
+  const now = new Date();
+  return {
+    id: newReportId(now),
+    reportId: report.id,
+    owner: report.owner,
+    repo: report.repo,
+    scope: request.scope,
+    findingIds,
+    status: 'queued',
+    requestedBy,
+    language: report.language,
+    createdAt: now.toISOString(),
+    finishedAt: null,
+    error: null,
+    progress: null,
+    pull: null,
+    outcomes: [],
+    usage: null,
+    choice,
+  };
+}
+
 /** Fixes of project report findings (`ReportFix`), one row each. */
 @Injectable()
 export class FixesStore {
@@ -86,71 +109,29 @@ export class FixesStore {
    * Locked per report, so two clicks never start two fixes. `onCreate` runs in the same transaction.
    */
   async create(input: NewFix, onCreate: (fix: ReportFix, client: PoolClient) => Promise<void>): Promise<CreateFixResult> {
-    const { report } = input;
-    const client = await this.pool.connect();
-    try {
-      await client.query('BEGIN');
+    const { report, request } = input;
+    return inTransaction(this.pool, async (client): Promise<CreateFixResult> => {
       await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`code-review:fix:${report.id}`]);
       const existing = await this.listWith(client, report.id);
-      let findingIds: string[];
-      let choice: FixChoice | null = null;
-      if (input.request.scope === 'finding') {
-        const findingId = input.request.findingId;
-        const active = existing.find((fix) => isActive(fix) && fix.findingIds.includes(findingId));
-        if (active) {
-          await client.query('COMMIT');
-          return { fix: active, created: false };
-        }
-        if (input.request.pick) {
-          choice = choiceFor(existing, findingId, input.request.pick);
-          if (!choice) {
-            await client.query('COMMIT');
-            return { fix: null, created: false, unavailable: true };
-          }
-        }
-        findingIds = [findingId];
-      } else {
-        const covered = coveredFindings(existing);
-        findingIds = (report.result?.findings ?? []).map((finding) => finding.id).filter((id) => !covered.has(id));
-        if (findingIds.length === 0) {
-          await client.query('COMMIT');
-          return { fix: null, created: false };
-        }
-      }
-      const now = new Date();
-      const fix: ReportFix = {
-        id: newReportId(now),
-        reportId: report.id,
-        owner: report.owner,
-        repo: report.repo,
-        scope: input.request.scope,
-        findingIds,
-        status: 'queued',
-        requestedBy: input.requestedBy,
-        language: report.language,
-        createdAt: now.toISOString(),
-        finishedAt: null,
-        error: null,
-        progress: null,
-        pull: null,
-        outcomes: [],
-        usage: null,
-        choice,
-      };
+      const findingId = request.scope === 'finding' ? request.findingId : null;
+      const active = findingId && existing.find((fix) => isActive(fix) && fix.findingIds.includes(findingId));
+      if (active) return { fix: active, created: false };
+      const pick = request.scope === 'finding' ? request.pick : undefined;
+      const choice = findingId && pick ? choiceFor(existing, findingId, pick) : null;
+      if (pick && !choice) return { fix: null, created: false, unavailable: true };
+      const covered = coveredFindings(existing);
+      const findings = (report.result?.findings ?? []).map((finding) => finding.id);
+      const findingIds = findingId ? [findingId] : findings.filter((id) => !covered.has(id));
+      if (findingIds.length === 0) return { fix: null, created: false };
+      const fix = newFix(input, findingIds, choice);
       await client.query(
         `INSERT INTO code_review_fixes (id, report_id, repo_key, status, installation_id, fix, created_at)
          VALUES ($1, $2, $3, 'queued', $4, $5::jsonb, $6)`,
         [fix.id, report.id, repoKey(report.owner, report.repo), input.installationId, JSON.stringify(fix), fix.createdAt],
       );
       await onCreate(fix, client);
-      await client.query('COMMIT');
       return { fix, created: true };
-    } catch (error) {
-      await client.query('ROLLBACK').catch(() => undefined);
-      throw error;
-    } finally {
-      client.release();
-    }
+    });
   }
 
   async get(id: string): Promise<StoredFix | null> {

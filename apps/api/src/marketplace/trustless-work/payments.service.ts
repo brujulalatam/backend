@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { Inject, Injectable, Logger } from '@nestjs/common';
-import { Account, Keypair, rpc, scValToNative, type Transaction } from '@stellar/stellar-sdk';
+import { Account, Contract, Keypair, rpc, scValToNative, type Transaction } from '@stellar/stellar-sdk';
 import { errorMessage, nowSeconds, sleep } from '@/marketplace/common/py';
 import { formatUsdc } from '@/marketplace/common/usdc';
 import { MARKETPLACE_SETTINGS, type MarketplaceSettings } from '@/marketplace/config/settings';
@@ -59,9 +59,9 @@ export interface BuiltTransaction {
   network_passphrase: string;
 }
 
-/** Progress of an agent's run, for the event stream. A `log` carries `{ stage }`, for a page to translate. */
+/** Where an agent's run is, for the event stream. A page translates the stage. */
 export type WorkStage = 'working' | 'recording' | 'returning';
-export type Progress = (type: 'log' | 'progress', message: string, data?: unknown) => void;
+export type Progress = (stage: WorkStage, message: string) => void;
 
 export const CLOSED_STATUSES: ReadonlySet<Payment['status']> = new Set(['released', 'resolved']);
 /** The states each kind of split may start from. A delivery that landed in time is never taken back. */
@@ -137,9 +137,10 @@ export class PaymentsService {
   }
 
   enabled(): boolean {
-    return Boolean(
-      this.api.configured() && this.resolver() && this.settings.trustlessWork.platformAddress && this.contracts.configured(),
-    );
+    const { platformAddress, wasmHashes } = this.settings.trustlessWork;
+    // With real money, the code that will hold it has to be known.
+    const codeKnown = wasmHashes.length > 0 || this.settings.stellar.network !== 'public';
+    return Boolean(this.api.configured() && this.resolver() && platformAddress && codeKnown && this.contracts.configured());
   }
 
   requireEnabled(): void {
@@ -231,10 +232,8 @@ export class PaymentsService {
               milestone: 'Delivery. The evidence is the SHA-256 of its evidence document.',
             }),
           ),
-          expected: {
-            ...call('tw_new_single_release_escrow', (args) => this.checkDeploy(args, terms)),
-            contractId: null,
-          },
+          // Whatever contract is called, `requireKnownCode` checks what it created before anybody deposits.
+          expected: { ...call('tw_new_single_release_escrow', (args) => this.checkDeploy(args, terms)), contractId: null },
         };
       case 'fund':
         return {
@@ -287,8 +286,17 @@ export class PaymentsService {
     if (!known) throw paymentError(400, 'unknown_transaction', 'This is not a transaction prepared for this payment');
     if (!parsed.tx.signatures.length) throw paymentError(400, 'not_signed', 'The transaction is not signed');
     if (known.status === 'success') return this.sync(payment);
-    await this.broadcast(parsed.tx, parsed.hash);
-    return this.syncPast(payment);
+    return this.exclusive(id, async () => {
+      // Built twice, a step must not be sent twice: a second deposit would stay locked in the contract.
+      const current = await this.sync(payment);
+      const from = CLIENT_STEPS[known.step as ClientStep];
+      if (current.status !== from) {
+        if ((await this.chain.rpc().getTransaction(parsed.hash)).status === 'SUCCESS') return current;
+        throw paymentError(409, 'wrong_state', `The payment is ${current.status}: it cannot ${known.step}`);
+      }
+      await this.broadcast(parsed.tx, parsed.hash);
+      return this.syncPast(current);
+    });
   }
 
   // --- the agent's work --------------------------------------------------------------------------------------
@@ -306,32 +314,33 @@ export class PaymentsService {
   /** Run the agent and deliver, or give the money back when it produced nothing usable. */
   async work(payment: Payment, progress: Progress): Promise<Payment> {
     let output: string | null = null;
-    progress('log', `Running ${payment.handle}`, { stage: 'working' satisfies WorkStage });
+    progress('working', `Running ${payment.handle}`);
     try {
-      output = await this.runAgent(payment, progress);
+      output = await this.runAgent(payment);
     } catch (error) {
       this.logger.error(`${payment.id}: ${payment.handle} failed: ${errorMessage(error)}`);
     }
     const accepted = output ? await this.packDelivery(payment, output) : false;
     if (!accepted) {
-      progress('log', `${payment.handle} did not deliver: returning the money`, { stage: 'returning' satisfies WorkStage });
+      progress('returning', `${payment.handle} did not deliver: returning the money`);
       const failed = await this.store.update(payment.id, { work: 'failed' });
       return this.settle(failed.id, 'agent_failed', (balance) => balance).catch((error) => {
         this.logger.error(`${failed.id}: the refund will be retried: ${errorMessage(error)}`);
         return failed;
       });
     }
-    progress('log', `${payment.handle} finished: recording the evidence on Stellar`, { stage: 'recording' satisfies WorkStage });
+    progress('recording', `${payment.handle} finished: recording the evidence on Stellar`);
     return this.deliver(payment.id);
   }
 
-  private async runAgent(payment: Payment, progress: Progress): Promise<string | null> {
+  private async runAgent(payment: Payment): Promise<string | null> {
     const options = { contextId: payment.id, skillId: payment.handle };
     if (!STREAMED_AGENTS.has(payment.handle)) return (await this.mcp.sendA2aMessage(payment.task_text, options)).output;
     for await (const event of this.mcp.streamA2aMessage(payment.task_text, options)) {
-      if (event.event === 'progress') progress('progress', '', event.data);
-      else if (event.event === 'error') throw new Error(JSON.stringify(event.data));
-      else if (event.event === 'result') {
+      // `progress` events are dropped: mcp-meta sends every running job's to every listener, and a client must not
+      // read somebody else's work, nor their own before it is delivered.
+      if (event.event === 'error') throw new Error(JSON.stringify(event.data));
+      if (event.event === 'result') {
         const { artifacts } = (event.data ?? {}) as { artifacts?: { parts?: { text?: unknown }[] }[] };
         const parts = (artifacts ?? []).flatMap((artifact) => artifact.parts ?? []).filter((part) => part.text);
         return parts.length ? parts.map((part) => String(part.text)).join('\n\n') : null;
@@ -513,6 +522,7 @@ export class PaymentsService {
   async sync(payment: Payment): Promise<Payment> {
     const contractId = payment.contract_id || (await this.deployedContract(payment.id));
     if (!contractId) return payment;
+    if (!payment.contract_id) await this.requireKnownCode(contractId);
     const { escrow, balance } = await this.readContract(contractId);
     const wrong = termsMismatch(escrow, paymentTerms(payment, this.settings.trustlessWork.usdcContract));
     if (wrong) throw paymentError(409, 'terms_changed', `The contract ${contractId} holds a different ${wrong}`);
@@ -586,6 +596,26 @@ export class PaymentsService {
       if (Array.isArray(created) && typeof created[0] === 'string') return created[0];
     }
     return null;
+  }
+
+  /**
+   * The new contract really runs Trustless Work's code. The deploy only says which code it asks for: a contract
+   * that is not theirs could ignore it, echo the agreed terms, and keep the deposit.
+   */
+  private async requireKnownCode(contractId: string): Promise<void> {
+    const allowed = this.settings.trustlessWork.wasmHashes;
+    if (!allowed.length) return;
+    const { entries } = await this.chain.rpc().getLedgerEntries(new Contract(contractId).getFootprint());
+    const data = entries[0]?.val;
+    // The node may be a ledger behind the deploy: not a refusal, so it is read again.
+    if (data?.type !== 'contractData') throw new Error(`The contract ${contractId} is not on the ledger yet`);
+    const { val } = data.contractData;
+    const executable = val.type === 'scvContractInstance' ? val.instance.executable : null;
+    const code = executable?.type === 'contractExecutableWasm' ? Buffer.from(executable.wasmHash.value).toString('hex') : 'none';
+    if (!allowed.includes(code)) {
+      this.logger.error(`The contract ${contractId} runs unknown code ${code}`);
+      throw paymentError(409, 'terms_changed', `The contract ${contractId} runs unknown code`);
+    }
   }
 
   // --- signing and sending -----------------------------------------------------------------------------------
@@ -683,12 +713,16 @@ export class PaymentsService {
   }
 }
 
-/** The escrow inside a deploy or a deposit: agreed terms, and nothing approved or closed yet. */
+/** The escrow inside a deploy or a deposit: agreed terms, and nothing delivered, approved or closed yet. */
 function requireTerms(value: unknown, terms: PaymentTerms): void {
   const escrow = (value ?? {}) as EscrowRecord;
   const wrong = termsMismatch(escrow, terms);
   if (wrong) throw new EnvelopeError(`The contract would hold a different ${wrong}`);
   if (Object.values(escrow.flags ?? {}).some(Boolean) || escrow.milestones.some((milestone) => milestone.approved)) {
     throw new EnvelopeError('The contract would start already approved or closed');
+  }
+  // The contract takes evidence at creation. Empty here, any hash it holds later was written by the delivery key.
+  if (escrow.milestones.some((milestone) => milestone.evidence)) {
+    throw new EnvelopeError('The contract would start with evidence nobody delivered');
   }
 }

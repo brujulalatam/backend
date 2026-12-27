@@ -83,7 +83,7 @@ export interface TrustlessWorkSettings {
   usdcContract: string;
   /** Public address in the platform role. It charges 0 %, and no server holds its key. */
   platformAddress: string | null;
-  /** Code hashes (hex) a new payment contract may run. Empty: any code Trustless Work deploys is accepted. */
+  /** Code hashes (hex) a new payment contract may run. Empty: any is accepted, and payments stay off on the public network. */
   wasmHashes: string[];
   /** Time the agent has to deliver, from the deposit. Past it the client gets the money back. */
   deliverySeconds: number;

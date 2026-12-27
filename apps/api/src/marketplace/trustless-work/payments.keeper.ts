@@ -27,7 +27,7 @@ export class PaymentsKeeper implements OnApplicationBootstrap, OnModuleDestroy {
 
   onApplicationBootstrap(): void {
     if (!this.payments.enabled()) {
-      this.logger.warn('Trustless Work payments are off: TRUSTLESS_WORK_API_KEY, _PLATFORM_ADDRESS and _RESOLVER_SECRET_KEY are needed');
+      this.logger.warn('Trustless Work payments are off: TRUSTLESS_WORK_API_KEY, _PLATFORM_ADDRESS and _RESOLVER_SECRET_KEY are needed, and _WASM_HASHES on the public network');
       return;
     }
     this.timer = setInterval(() => void this.runCycle(), this.settings.trustlessWork.keeperIntervalSeconds * 1000);
@@ -45,7 +45,8 @@ export class PaymentsKeeper implements OnApplicationBootstrap, OnModuleDestroy {
     this.running = true;
     const outcomes: Record<string, string> = {};
     try {
-      for (const payment of await this.store.dueForKeeper(now - UNFUNDED_SECONDS, this.settings.trustlessWork.keeperMaxPerCycle)) {
+      const { keeperMaxPerCycle, releaseAfterReview } = this.settings.trustlessWork;
+      for (const payment of await this.store.dueForKeeper(now - UNFUNDED_SECONDS, keeperMaxPerCycle, releaseAfterReview)) {
         try {
           const outcome = await this.payments.advance(payment, (wallet) => this.access.walletApproved(wallet));
           if (outcome) outcomes[payment.id] = outcome;

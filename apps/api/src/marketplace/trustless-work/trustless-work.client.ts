@@ -56,6 +56,7 @@ export class TrustlessWorkClient {
       amount: usdcNumber(terms.amount),
       platformFee: 0,
       milestones: [{ description: text.milestone }],
+      // The V1 API takes the issuer (G...) and finds the token contract, which is what the escrow stores.
       trustline: { address: this.settings.trustlessWork.usdcIssuer, symbol: 'USDC' },
     });
   }

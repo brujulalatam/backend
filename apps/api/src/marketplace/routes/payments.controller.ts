@@ -172,7 +172,7 @@ export class PaymentsController {
     const started = await this.payments.start(payment.id);
     startSse(res);
     try {
-      const done = await this.payments.work(started, (type, message, data) => res.write(sseEvent(type, message, data)));
+      const done = await this.payments.work(started, (stage, message) => res.write(sseEvent('log', message, { stage })));
       res.end(sseEvent('complete', done.status, await this.detailOf(done)));
     } catch (error) {
       this.logger.error(`${id}: ${errorMessage(error)}`);

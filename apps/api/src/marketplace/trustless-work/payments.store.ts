@@ -160,15 +160,19 @@ export class PaymentsStore {
     return result.rows.map(payment);
   }
 
-  /** Payments the keeper has to look at, the ones it has not read for longest first. */
-  async dueForKeeper(deployedSince: number, limit: number): Promise<Payment[]> {
+  /**
+   * Payments the keeper has to look at, the ones it has not read for longest first. A delivery waits for its client
+   * for as long as they take: it is only the keeper's when `paysAfterReview`, or it would hold up the refunds.
+   */
+  async dueForKeeper(deployedSince: number, limit: number, paysAfterReview: boolean): Promise<Payment[]> {
     const result = await this.pool.query(
       `SELECT ${COLUMNS} FROM tw_payments
-       WHERE status IN ('funded', 'delivered', 'approved')
+       WHERE status = 'funded'
+          OR (status IN ('delivered', 'approved') AND $3)
           OR (status = 'disputed' AND dispute_kind <> 'quality')
           OR (status = 'deployed' AND created_at > $1)
        ORDER BY checked_at LIMIT $2`,
-      [deployedSince, limit],
+      [deployedSince, limit, paysAfterReview],
     );
     return result.rows.map(payment);
   }

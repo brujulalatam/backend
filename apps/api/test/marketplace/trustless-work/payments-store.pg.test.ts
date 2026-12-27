@@ -67,19 +67,20 @@ describe.skipIf(!realUrl)('PaymentsStore on a real Postgres', () => {
     };
     const wanted = [
       await make('funded', { status: 'funded' }),
-      await make('delivered', { status: 'delivered' }),
       await make('refunding', { status: 'disputed', dispute_kind: 'deadline' }),
       await make('fresh', { status: 'deployed' }),
     ];
+    const delivered = await make('delivered', { status: 'delivered' });
     const ignored = [
       await make('quality', { status: 'disputed', dispute_kind: 'quality' }),
       await make('released', { status: 'released' }),
       await make('abandoned', { status: 'deployed' }, 1),
       await make('draft', {}),
     ];
-    const due = (await store.dueForKeeper(5_000, 1_000)).map((payment) => payment.id);
+    const due = (await store.dueForKeeper(5_000, 1_000, false)).map((payment) => payment.id);
     expect(due).toEqual(expect.arrayContaining(wanted));
-    for (const id of ignored) expect(due).not.toContain(id);
+    for (const id of [...ignored, delivered]) expect(due).not.toContain(id);
+    expect((await store.dueForKeeper(5_000, 1_000, true)).map((payment) => payment.id)).toEqual(expect.arrayContaining([...wanted, delivered]));
     expect((await store.openDisputes(1_000)).map((payment) => payment.id)).toContain(ignored[0]);
   });
 

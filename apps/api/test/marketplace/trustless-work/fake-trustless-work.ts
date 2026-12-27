@@ -1,6 +1,8 @@
 import {
   Account,
   Address,
+  Asset,
+  Contract,
   Keypair,
   Operation,
   scValToNative,
@@ -29,7 +31,7 @@ type Args = unknown[];
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Body = Record<string, any>;
 
-function escrowScVal(escrow: EscrowRecord): xdr.ScVal {
+export function escrowScVal(escrow: EscrowRecord): xdr.ScVal {
   return ScVal.struct({
     engagement_id: ScVal.string(escrow.engagement_id),
     title: ScVal.string(escrow.title),
@@ -69,6 +71,8 @@ export class FakeTrustlessWork {
   readonly sent: string[] = [];
   /** Change what the API answers before the transaction is built. */
   tamper: ((call: { contract: string; fn: string; args: xdr.ScVal[]; transfer?: xdr.ScVal[] }) => void) | null = null;
+  /** The code the deployed contracts run, whatever the deploy asked for. */
+  code: Buffer = WASM_HASH;
   /** Refuse to send these functions, as an outage would. */
   readonly down = new Set<string>();
   private readonly results = new Map<string, { status: string; returnValue?: xdr.ScVal }>();
@@ -87,7 +91,18 @@ export class FakeTrustlessWork {
       return json({ status: 'SUCCESS', unsignedTransaction: this.build(path, body) }, 201);
     });
     h.chain.rpcStub.simulateTransaction.mockImplementation(async (tx: Transaction) => this.simulate(tx));
+    h.chain.rpcStub.getLedgerEntries.mockImplementation(async (key: xdr.LedgerKey) => ({ latestLedger: 1, entries: this.instance(key) }));
     h.chain.rpcStub.getTransaction.mockImplementation(async (hash: string) => this.results.get(hash) ?? { status: 'NOT_FOUND' });
+  }
+
+  /** The ledger entry that says which code a contract runs. */
+  private instance(key: xdr.LedgerKey): unknown[] {
+    const id = [...this.contracts.keys()].find((contract) => new Contract(contract).getFootprint().toXDR('base64') === key.toXDR('base64'));
+    if (!id) return [];
+    const val = xdr.ScVal.scvContractInstance(
+      new xdr.ScContractInstance({ executable: xdr.ContractExecutable.contractExecutableWasm(this.code), storage: null }),
+    );
+    return [{ key, val: { type: 'contractData', contractData: { val } } }];
   }
 
   private build(path: string, body: Body): string {
@@ -112,7 +127,8 @@ export class FakeTrustlessWork {
           },
           milestones: body.milestones.map((m: { description: string }) => ({ ...m, status: 'pending', evidence: '', approved: false })),
           flags: { disputed: false, released: false, resolved: false },
-          trustline: { address: this.token },
+          // The API takes the issuer and stores the token contract it finds.
+          trustline: { address: new Asset(body.trustline.symbol, body.trustline.address).contractId(this.passphrase) },
         };
         const args = [
           ScVal.address(body.signer),

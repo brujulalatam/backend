@@ -1,13 +1,14 @@
-import { Keypair, TransactionBuilder, xdr } from '@stellar/stellar-sdk';
+import { Keypair, scValToNative, TransactionBuilder, xdr } from '@stellar/stellar-sdk';
 import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from 'vitest';
 import { McpClient } from '@/marketplace/mcp/mcp-client';
 import { ScVal } from '@/marketplace/stellar/soroban';
 import { ContractsV2 } from '@/marketplace/stellar/v2/contracts-v2';
+import type { EscrowRecord } from '@/marketplace/trustless-work/escrow-state';
 import { PaymentsKeeper } from '@/marketplace/trustless-work/payments.keeper';
 import { PaymentsService } from '@/marketplace/trustless-work/payments.service';
 import { PaymentsStore } from '@/marketplace/trustless-work/payments.store';
 import { createMarketplaceApp, type Harness } from '@test/marketplace/support/app';
-import { API_KEY, FakeTrustlessWork, net, WASM_HASH } from '@test/marketplace/trustless-work/fake-trustless-work';
+import { API_KEY, escrowScVal, FakeTrustlessWork, net, WASM_HASH } from '@test/marketplace/trustless-work/fake-trustless-work';
 
 // Waits between retries and polls add nothing here.
 vi.mock('@/marketplace/common/py', async (original) => ({
@@ -177,6 +178,23 @@ describe('a payment from hiring to payout', () => {
     expect(agent).toHaveBeenCalledTimes(1);
   });
 
+  it('keeps what the agents are writing out of the stream', async () => {
+    await h.close();
+    await setup({ AGENT_DELIVERY_SECRETS: JSON.stringify({ 'adr-debate': provider.secret() }) });
+    vi.spyOn(h.app.get(McpClient), 'streamA2aMessage').mockImplementation(async function* () {
+      // mcp-meta sends the progress of every running job to every listener.
+      yield { event: 'progress', data: { content: "somebody else's draft" } };
+      yield { event: 'result', data: { artifacts: [{ parts: [{ text: OUTPUT }] }] } };
+    } as never);
+    const id = (await call('', { agent: 'adr-debate', task: 'Postgres or Mongo' })).body.id as string;
+    await step(id, 'deploy');
+    await step(id, 'fund');
+    const { text } = await call(`/${id}/execute`, {});
+    expect(text).not.toContain('draft');
+    const events = text.split('\n').filter((line) => line.startsWith('data: ')).map((line) => JSON.parse(line.slice(6)) as View);
+    expect(events.map(({ type, data }) => (type === 'log' ? data.stage : type))).toEqual(['working', 'recording', 'complete']);
+  });
+
   it('refuses a step out of order', async () => {
     const id = await create();
     const early = await call(`/${id}/transactions`, { step: 'fund' });
@@ -187,6 +205,42 @@ describe('a payment from hiring to payout', () => {
     // A second deposit would be locked in the contract.
     expect((await call(`/${id}/transactions`, { step: 'fund' })).status).toBe(409);
     expect((await call(`/${id}/transactions`, { step: 'approve' })).status).toBe(409);
+  });
+});
+
+describe('what a client sends twice', () => {
+  const build = async (id: string, name: string) => sign((await call(`/${id}/transactions`, { step: name })).body.unsigned_xdr);
+
+  it('relays one deposit, even when two were prepared', async () => {
+    const id = await create();
+    await step(id, 'deploy');
+    const [first, second] = [await build(id, 'fund'), await build(id, 'fund')];
+    expect((await call(`/${id}/submit`, { signed_xdr: first })).body.status).toBe('funded');
+    const again = await call(`/${id}/submit`, { signed_xdr: second });
+    expect(again.status).toBe(409);
+    expect(again.body.detail.code).toBe('wrong_state');
+    expect(tw.balances.get(client.publicKey())).toBe(9_000_000n);
+  });
+
+  it('relays one deposit when both arrive at once', async () => {
+    const id = await create();
+    await step(id, 'deploy');
+    const both = [await build(id, 'fund'), await build(id, 'fund')];
+    const answers = await Promise.all(both.map((signed) => call(`/${id}/submit`, { signed_xdr: signed })));
+    expect(answers.map(({ status }) => status).sort()).toEqual([200, 409]);
+    expect(tw.balances.get(client.publicKey())).toBe(9_000_000n);
+  });
+
+  it('answers with the payment when the same transaction comes again', async () => {
+    const id = await create();
+    await step(id, 'deploy');
+    const signed = await build(id, 'fund');
+    await call(`/${id}/submit`, { signed_xdr: signed });
+    expect((await call(`/${id}/submit`, { signed_xdr: signed })).body.status).toBe('funded');
+    // The same, when the server never learned that it landed.
+    await h.app.get(PaymentsStore).markTx((await h.app.get(PaymentsStore).txs(id)).find((tx) => tx.step === 'fund' && tx.status === 'success')!.hash, 'built' as never);
+    expect((await call(`/${id}/submit`, { signed_xdr: signed })).body.status).toBe('funded');
+    expect(tw.balances.get(client.publicKey())).toBe(9_000_000n);
   });
 });
 
@@ -261,6 +315,8 @@ describe('the keeper', () => {
     await execute(id);
     await h.app.get(PaymentsStore).update(id, { delivered_at: 1 });
     expect(await keeper()).toEqual({});
+    // It takes nobody's turn: refunds go first however many clients never answer.
+    expect(await h.app.get(PaymentsStore).dueForKeeper(0, 10, false)).toEqual([]);
     expect((await call(`/${id}`)).body.review_ends_at).toBeNull();
     h.settings.trustlessWork.releaseAfterReview = true;
     expect(await keeper()).toEqual({ [id]: 'paid' });
@@ -349,6 +405,18 @@ describe('what Trustless Work answers is checked before anyone signs', () => {
     expect(built.body.detail.message).toContain('receiver');
   });
 
+  it('refuses a contract created with evidence nobody delivered', async () => {
+    const id = await create();
+    tw.tamper = (request) => {
+      const escrow = scValToNative(request.args[4]!) as EscrowRecord[];
+      escrow[0]!.milestones[0]!.evidence = 'ab'.repeat(32);
+      request.args[4] = ScVal.vec([escrowScVal(escrow[0]!)]);
+    };
+    const built = await call(`/${id}/transactions`, { step: 'deploy' });
+    expect(built.body.detail).toMatchObject({ code: 'unexpected_transaction' });
+    expect(built.body.detail.message).toContain('evidence');
+  });
+
   it('refuses a deposit that authorises another transfer', async () => {
     const id = await create();
     await step(id, 'deploy');
@@ -386,6 +454,33 @@ describe('what Trustless Work answers is checked before anyone signs', () => {
     expect((await call(`/${id}/transactions`, { step: 'deploy' })).body.detail.message).toContain('unknown contract code');
     h.settings.trustlessWork.wasmHashes = [WASM_HASH.toString('hex')];
     expect((await call(`/${id}/transactions`, { step: 'deploy' })).status).toBe(200);
+  });
+
+  it('never asks for the deposit when the contract runs other code than the deploy said', async () => {
+    h.settings.trustlessWork.wasmHashes = [WASM_HASH.toString('hex')];
+    tw.code = Buffer.alloc(32, 1);
+    const id = await create();
+    const built = await call(`/${id}/transactions`, { step: 'deploy' });
+    const sent = await call(`/${id}/submit`, { signed_xdr: sign(built.body.unsigned_xdr) });
+    expect(sent.body.detail).toMatchObject({ code: 'terms_changed' });
+    expect((await call(`/${id}/transactions`, { step: 'fund' })).body.detail.code).toBe('terms_changed');
+
+    tw.code = WASM_HASH;
+    expect((await call(`/${id}/transactions`, { step: 'fund' })).status).toBe(200);
+  });
+
+  it('waits for a node that has not seen the new contract yet', async () => {
+    h.settings.trustlessWork.wasmHashes = [WASM_HASH.toString('hex')];
+    h.chain.rpcStub.getLedgerEntries.mockResolvedValueOnce({ latestLedger: 1, entries: [] });
+    expect((await step(await create(), 'deploy')).status).toBe('deployed');
+  });
+
+  it('needs to know the code before it takes real money', () => {
+    const payments = h.app.get(PaymentsService);
+    h.settings.stellar.network = 'public';
+    expect(payments.enabled()).toBe(false);
+    h.settings.trustlessWork.wasmHashes = [WASM_HASH.toString('hex')];
+    expect(payments.enabled()).toBe(true);
   });
 });
 

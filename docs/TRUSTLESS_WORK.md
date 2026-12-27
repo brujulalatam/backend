@@ -68,7 +68,7 @@ a person approved on the waitlist; "admin" is a GitHub session.
 | `GET /:id` | its client | the payment, synced with the contract (`stale: true` when the ledger could not be read) |
 | `POST /:id/transactions` `{step, reason?}` | its client | an unsigned transaction for `deploy`, `fund`, `approve`, `release` or `dispute` |
 | `POST /:id/submit` `{signed_xdr}` | its client | relays a transaction prepared here, once signed |
-| `POST /:id/execute` | its client, approved | runs the agent; server-sent events: `log` with `{stage: working \| recording \| returning}`, `progress` with the agent's own data, and a last `complete` with the payment |
+| `POST /:id/execute` | its client, approved | runs the agent; server-sent events: `log` with `{stage: working \| recording \| returning}` and a last `complete` with the payment |
 | `GET /:id/evidence` | anyone with the id | the evidence document and its check against the hash on the contract |
 | `GET /:id/zip` | its client | the delivery |
 | `GET /disputes` | admin | open disputes |
@@ -87,4 +87,6 @@ contract's only milestone.
    key with XLM, and add the key to `AGENT_DELIVERY_SECRETS`.
 4. Set the `TRUSTLESS_WORK_*` variables of [`apps/api/.env.example`](../apps/api/.env.example). Without the key, the
    platform address and the resolver key, the routes answer 503 `not_configured`.
-5. Set `TRUSTLESS_WORK_WASM_HASHES` to the hash of the contract Trustless Work deploys. Empty accepts any code.
+5. Set `TRUSTLESS_WORK_WASM_HASHES` to the hash of the contract Trustless Work deploys. The server
+   checks it on the deploy and again on the contract it created, before the deposit. Empty accepts any code on testnet;
+   on the public network payments stay off without it. Build the dashboard with the same list.

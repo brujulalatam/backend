@@ -1,3 +1,4 @@
+import { inTransaction } from '@brujula/database';
 import type { Pool } from 'pg';
 import { pyJsonDumps } from '@/marketplace/common/py';
 import { KnowledgeGraph, relationType } from '@/marketplace/hebbian/knowledge-graph';
@@ -127,9 +128,7 @@ export class GraphPersistence {
 
   /** Replace the stored graph with this one, in one transaction (as the original did). */
   async saveGraph(graph: KnowledgeGraph): Promise<void> {
-    const client = await this.pool.connect();
-    try {
-      await client.query('BEGIN');
+    await inTransaction(this.pool, async (client) => {
       await client.query('DELETE FROM hebbian_nodes');
       await client.query('DELETE FROM hebbian_edges');
       for (const node of graph.nodes.values()) {
@@ -191,13 +190,7 @@ export class GraphPersistence {
           ],
         );
       }
-      await client.query('COMMIT');
-    } catch (error) {
-      await client.query('ROLLBACK').catch(() => undefined);
-      throw error;
-    } finally {
-      client.release();
-    }
+    });
   }
 
   /** Load the stored graph. Throws on malformed rows, as the original did. */
@@ -240,9 +233,7 @@ export class GraphPersistence {
   }
 
   async updateEdgeWeights(edges: GraphEdge[]): Promise<void> {
-    const client = await this.pool.connect();
-    try {
-      await client.query('BEGIN');
+    await inTransaction(this.pool, async (client) => {
       for (const edge of edges) {
         await client.query(
           `UPDATE hebbian_edges SET weight=$1, co_activations=$2,
@@ -262,12 +253,6 @@ export class GraphPersistence {
           ],
         );
       }
-      await client.query('COMMIT');
-    } catch (error) {
-      await client.query('ROLLBACK').catch(() => undefined);
-      throw error;
-    } finally {
-      client.release();
-    }
+    });
   }
 }

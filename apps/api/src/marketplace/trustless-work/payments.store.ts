@@ -1,6 +1,8 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { PG_POOL } from '@brujula/database';
+import type { PageWindow } from '@brujula/http';
 import type { Pool } from 'pg';
+import type { StoredPage } from '@/marketplace/store/stored-page';
 import type { ChainStatus } from '@/marketplace/trustless-work/escrow-state';
 
 export type PaymentStatus = 'draft' | ChainStatus;
@@ -143,21 +145,25 @@ export class PaymentsStore {
     return result.rows[0] ? payment(result.rows[0]) : null;
   }
 
-  async listForClient(client: string, limit: number): Promise<Payment[]> {
-    const result = await this.pool.query(
-      `SELECT ${COLUMNS} FROM tw_payments WHERE client = $1 ORDER BY created_at DESC LIMIT $2`,
-      [client, limit],
-    );
-    return result.rows.map(payment);
+  /** The payments of a wallet, newest first. */
+  listForClient(client: string, { status, ...window }: PageWindow & { status?: PaymentStatus }): Promise<StoredPage<Payment>> {
+    const where = status ? 'client = $1 AND status = $2' : 'client = $1';
+    return this.page(where, status ? [client, status] : [client], 'created_at DESC, id', window);
   }
 
-  /** Disputes waiting for a person, oldest first. */
-  async openDisputes(limit: number): Promise<Payment[]> {
+  /** Disputes a person decides: the open ones oldest first, or the decided ones newest first. */
+  listDisputes(open: boolean, window: PageWindow): Promise<StoredPage<Payment>> {
+    const [status, order] = open ? ['disputed', 'disputed_at, id'] : ['resolved', 'closed_at DESC, id'];
+    return this.page("status = $1 AND dispute_kind = 'quality'", [status], order, window);
+  }
+
+  private async page(where: string, params: unknown[], order: string, { limit, offset }: PageWindow): Promise<StoredPage<Payment>> {
+    const count = await this.pool.query(`SELECT count(*) AS total FROM tw_payments WHERE ${where}`, params);
     const result = await this.pool.query(
-      `SELECT ${COLUMNS} FROM tw_payments WHERE status = 'disputed' AND dispute_kind = 'quality' ORDER BY disputed_at LIMIT $1`,
-      [limit],
+      `SELECT ${COLUMNS} FROM tw_payments WHERE ${where} ORDER BY ${order} LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
+      [...params, limit, offset],
     );
-    return result.rows.map(payment);
+    return { items: result.rows.map(payment), total: Number(count.rows[0].total) };
   }
 
   /**

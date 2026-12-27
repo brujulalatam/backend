@@ -67,6 +67,9 @@ export function parseToolEntry(native: unknown): ToolEntry {
   };
 }
 
+/** A tool with the REP its agent holds. */
+export type RatedTool = ToolEntry & { rep_score: number };
+
 @Injectable()
 export class ToolRegistry {
   private cache: { data: ToolEntry[] | null; expires: number } = { data: null, expires: 0 };
@@ -112,6 +115,17 @@ export class ToolRegistry {
       .map((item) => parseToolEntry(item));
     this.cache = { data: entries, expires: performance.now() + CACHE_TTL_MS };
     return entries;
+  }
+
+  /** The active tool with this handle. */
+  async find(handle: string): Promise<ToolEntry | undefined> {
+    return (await this.listActiveFull()).find((tool) => tool.handle === handle);
+  }
+
+  /** The active tools with their reputation, 0 when it cannot be read. */
+  async listWithRep(wanted: (tool: ToolEntry) => boolean = () => true): Promise<RatedTool[]> {
+    const tools = (await this.listActiveFull()).filter(wanted);
+    return Promise.all(tools.map(async (tool) => ({ ...tool, rep_score: await this.getRep(tool.agent).catch(() => 0) })));
   }
 
   async getTool(handle: string): Promise<ToolEntry> {

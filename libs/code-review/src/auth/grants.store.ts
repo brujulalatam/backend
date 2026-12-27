@@ -1,5 +1,5 @@
 import { Inject, Injectable } from '@nestjs/common';
-import { PG_POOL } from '@brujula/database';
+import { inTransaction, PG_POOL } from '@brujula/database';
 import type { Pool } from 'pg';
 import { type SessionKeys, decrypt, encrypt } from '@/auth/crypto';
 import { OAuthError, type TokenGrant, type WebGitHub } from '@/github/web-github';
@@ -55,9 +55,7 @@ export class GrantsStore {
    * is renewed: a refresh token works once, so two requests must not spend the same one.
    */
   async token(userId: number, github: WebGitHub, keys: SessionKeys): Promise<UserToken | null> {
-    const client = await this.pool.connect();
-    try {
-      await client.query('BEGIN');
+    return inTransaction(this.pool, async (client) => {
       const result = await client.query<GrantRow>(
         `SELECT login, token_enc, refresh_enc, expires_at, refresh_expires_at FROM code_review_grants g
          WHERE user_id = $1 AND NOT EXISTS (SELECT 1 FROM code_review_access a WHERE a.user_id = g.user_id AND a.status = 'blocked')
@@ -80,14 +78,8 @@ export class GrantsStore {
           ],
         );
       }
-      await client.query('COMMIT');
       return row && answer ? { token: answer.token, login: row.login } : null;
-    } catch (error) {
-      await client.query('ROLLBACK').catch(() => undefined);
-      throw error;
-    } finally {
-      client.release();
-    }
+    });
   }
 
   /** Grants nothing can renew any more. */
@@ -103,13 +95,11 @@ export class GrantsStore {
     if (!row.expires_at || row.expires_at.getTime() - Date.now() > MIN_LEFT_MS) return { token, renewed: null };
     const refreshToken = row.refresh_enc ? decrypt(row.refresh_enc, keys.tokens) : null;
     if (!refreshToken || (row.refresh_expires_at && row.refresh_expires_at.getTime() <= Date.now())) return null;
-    try {
-      const renewed = await github.refresh(refreshToken);
-      return { token: renewed.token, renewed };
-    } catch (error) {
+    const renewed = await github.refresh(refreshToken).catch((error: unknown) => {
       // Only GitHub's refusal ends the grant: an outage must not make the person sign in again.
       if (error instanceof OAuthError && error.refused) return null;
       throw error;
-    }
+    });
+    return renewed ? { token: renewed.token, renewed } : null;
   }
 }

@@ -1,4 +1,5 @@
 import { Inject, Injectable } from '@nestjs/common';
+import { ApiError, attempt } from '@brujula/http';
 import {
   Account,
   Address,
@@ -117,11 +118,7 @@ export class ContractsV2 {
   contractId(kind: ContractKind): string {
     const id =
       kind === 'escrow' ? this.settings.escrowV2.escrowContractId : this.settings.escrowV2.registryContractId;
-    if (!id) {
-      throw new RuntimeError(
-        `${kind === 'escrow' ? 'ESCROW_V2_CONTRACT_ID' : 'REGISTRY_V2_CONTRACT_ID'} is not configured`,
-      );
-    }
+    if (!id) throw new ApiError('not_configured', { cause: `${kind === 'escrow' ? 'ESCROW_V2_CONTRACT_ID' : 'REGISTRY_V2_CONTRACT_ID'} is not set` });
     return id;
   }
 
@@ -140,7 +137,12 @@ export class ContractsV2 {
       baseFee: BASE_FEE,
       timeout: 30,
     });
-    const sim = await this.chain.rpc().simulateTransaction(tx);
+    const sim = await this.chain
+      .rpc()
+      .simulateTransaction(tx)
+      .catch((cause: unknown) => {
+        throw new ApiError('network_unavailable', { cause });
+      });
     if (rpc.Api.isSimulationError(sim)) {
       const message = String(sim.error);
       throw new ContractCallError(`${fn} failed: ${message}`, contractErrorName(kind, message));
@@ -150,31 +152,22 @@ export class ContractsV2 {
   }
 
   /** A read whose contract error means "nothing there": null for that error, the value otherwise. */
-  async readOrNull<T = unknown>(
-    kind: ContractKind,
-    fn: string,
-    args: Record<string, unknown>,
-    notFound: string,
-  ): Promise<T | null> {
-    try {
-      return await this.read<T>(kind, fn, args);
-    } catch (error) {
+  readOrNull<T = unknown>(kind: ContractKind, fn: string, args: Record<string, unknown>, notFound: string): Promise<T | null> {
+    return this.read<T>(kind, fn, args).catch((error: unknown) => {
       if (error instanceof ContractCallError && error.contractError === notFound) return null;
       throw error;
-    }
+    });
   }
 
   private decodeResult(kind: ContractKind, fn: string, retval: xdr.ScVal): unknown {
-    try {
-      const value: unknown = this.spec(kind).funcResToNative(fn, retval);
-      // `Result<T, Error>` outputs decode to an `Ok` wrapper.
-      if (value && typeof value === 'object' && 'value' in value && typeof (value as { isOk?: unknown }).isOk === 'function') {
-        return (value as { value: unknown }).value;
-      }
-      return value;
-    } catch {
-      return scValToNative(retval);
+    const decoded = attempt(() => ({ value: this.spec(kind).funcResToNative(fn, retval) as unknown }));
+    if (!decoded) return scValToNative(retval);
+    const { value } = decoded;
+    // `Result<T, Error>` outputs decode to an `Ok` wrapper.
+    if (value && typeof value === 'object' && 'value' in value && typeof (value as { isOk?: unknown }).isOk === 'function') {
+      return (value as { value: unknown }).value;
     }
+    return value;
   }
 
   /**
@@ -183,12 +176,12 @@ export class ContractsV2 {
    * the contract's error name when there is one, so the caller learns why before asking for a signature.
    */
   async build(kind: ContractKind, fn: string, args: Record<string, unknown>, source: string): Promise<UnsignedCall> {
-    let account: Account;
-    try {
-      account = await this.chain.rpc().getAccount(source);
-    } catch (error) {
-      throw new ContractCallError(`The account ${source} does not exist on this network (${errorWithType(error)})`);
-    }
+    const account = await this.chain
+      .rpc()
+      .getAccount(source)
+      .catch((error: unknown) => {
+        throw new ContractCallError(`The account ${source} does not exist on this network (${errorWithType(error)})`);
+      });
     const contractId = this.contractId(kind);
     const tx = buildInvokeTx({
       source: account,
@@ -230,26 +223,22 @@ export class ContractsV2 {
    * envelope unusable on mainnet and the reverse (the signatures cover the network id).
    */
   parseSignedCall(signedXdr: string): { tx: Transaction; kind: ContractKind; fn: string; args: xdr.ScVal[] } {
-    let envelope: Transaction | FeeBumpTransaction;
-    try {
-      envelope = TransactionBuilder.fromXDR(signedXdr, this.passphrase);
-    } catch {
-      throw new ContractCallError('signed_xdr is not a transaction envelope');
-    }
-    if (envelope instanceof FeeBumpTransaction) throw new ContractCallError('Fee-bump envelopes are not relayed');
+    const envelope = attempt(() => TransactionBuilder.fromXDR(signedXdr, this.passphrase));
+    if (!envelope) throw new ApiError('unknown_transaction');
+    if (envelope instanceof FeeBumpTransaction) throw notRelayed('Fee-bump envelopes are not relayed');
     const tx = envelope;
-    if (tx.operations.length !== 1) throw new ContractCallError('The transaction must hold exactly one operation');
+    if (tx.operations.length !== 1) throw notRelayed('The transaction must hold exactly one operation');
     const op = tx.operations[0] as Operation.InvokeHostFunction;
     if (op.type !== 'invokeHostFunction' || op.func.type !== 'hostFunctionTypeInvokeContract') {
-      throw new ContractCallError('The operation must invoke a contract function');
+      throw notRelayed('The operation must invoke a contract function');
     }
     const invoke = op.func.invokeContract;
     const target = Address.fromScAddress(invoke.contractAddress).toString();
     let kind: ContractKind;
     if (target === this.contractId('escrow')) kind = 'escrow';
     else if (target === this.contractId('registry')) kind = 'registry';
-    else throw new ContractCallError('Only calls to the v2 escrow and registry contracts are relayed');
-    if (!tx.signatures.length) throw new ContractCallError('The transaction is not signed');
+    else throw notRelayed('Only calls to the v2 escrow and registry contracts are relayed');
+    if (!tx.signatures.length) throw new ApiError('not_signed');
     return { tx, kind, fn: String(invoke.functionName), args: invoke.args };
   }
 
@@ -265,16 +254,16 @@ export class ContractsV2 {
     if (confirmation.status !== 'SUCCESS') {
       return { hash: resp.hash, status: confirmation.status, error: confirmation.error };
     }
-    let result: unknown;
-    try {
-      const done = (await server.getTransaction(resp.hash)) as rpc.Api.GetSuccessfulTransactionResponse;
-      if (done.returnValue) result = toJson(this.decodeResult(kind, fn, done.returnValue));
-    } catch {
-      result = undefined;
-    }
-    return { hash: resp.hash, status: 'SUCCESS', error: null, result };
+    // The transaction went through: not being able to read what it returned changes nothing.
+    const done = (await server.getTransaction(resp.hash).catch(() => null)) as rpc.Api.GetSuccessfulTransactionResponse | null;
+    const returned = done?.returnValue;
+    const result = returned && attempt(() => toJson(this.decodeResult(kind, fn, returned)));
+    return { hash: resp.hash, status: 'SUCCESS', error: null, result: result ?? undefined };
   }
 }
+
+/** A transaction that is not one of ours: this server only sends what it could have prepared. */
+const notRelayed = (reason: string) => new ApiError('unknown_transaction', { data: { reason } });
 
 /** Signers of address-credential auth entries other than the source account. */
 function otherSigners(tx: Transaction, source: string): string[] {

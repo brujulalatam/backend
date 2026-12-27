@@ -49,46 +49,45 @@ export class RefundSweeperScheduler implements OnApplicationBootstrap, OnModuleD
   async warmRpcConnection(): Promise<void> {
     const logger = new Logger('warmup');
     const started = Date.now();
-    try {
-      await this.chain.rpc().getHealth();
-      logger.log(`RPC connection warmed in ${((Date.now() - started) / 1000).toFixed(2)}s (${this.settings.stellar.rpcUrl})`);
-    } catch (error) {
-      logger.warn(`RPC warm-up skipped: ${errorMessage(error)}`);
-    }
+    await this.chain
+      .rpc()
+      .getHealth()
+      .then(() => logger.log(`RPC connection warmed in ${((Date.now() - started) / 1000).toFixed(2)}s (${this.settings.stellar.rpcUrl})`))
+      .catch((error: unknown) => logger.warn(`RPC warm-up skipped: ${errorMessage(error)}`));
   }
 
   /** One cycle of the loop; overlapping cycles are skipped. */
   async runCycle(): Promise<void> {
     if (this.running) return;
     this.running = true;
-    try {
-      // `refund_to_client` is permissionless after the deadline, so a plain fee-paying account does it: the
-      // keeper when configured, the orchestrator only while the legacy settlement is on.
-      const signer = this.keeper.keypair() ?? this.orchestrator.settlementKeypair();
-      if (signer) {
-        const result = await sweepExpiredRefunds(this.store, signer, {
-          refundFn: (_kp, taskId) => this.escrow.refundEscrow(signer, taskId),
-          statusFn: (taskId) => this.escrow.getEscrowStatus(taskId),
-          maxPerSweep: this.settings.refundSweeperMaxPerCycle,
-          retryIntervalSeconds: this.settings.refundSweeperRetryIntervalSeconds,
-        });
-        if (result.refunded || result.unreadable || result.refused || result.failed || result.skipped) {
-          this.logger.log(
-            `Sweeper: refunded=${result.refunded} unreadable=${result.unreadable} refused=${result.refused} ` +
-              `failed=${result.failed} dead_letter=${result.dead_letter} skipped=${result.skipped}`,
-          );
-        }
+    await this.sweep()
+      .catch((error: unknown) => this.logger.error(`Sweeper: unexpected error: ${errorMessage(error)}`))
+      .finally(() => (this.running = false));
+  }
+
+  private async sweep(): Promise<void> {
+    // `refund_to_client` is permissionless after the deadline, so a plain fee-paying account does it: the
+    // keeper when configured, the orchestrator only while the legacy settlement is on.
+    const signer = this.keeper.keypair() ?? this.orchestrator.settlementKeypair();
+    if (signer) {
+      const result = await sweepExpiredRefunds(this.store, signer, {
+        refundFn: (_kp, taskId) => this.escrow.refundEscrow(signer, taskId),
+        statusFn: (taskId) => this.escrow.getEscrowStatus(taskId),
+        maxPerSweep: this.settings.refundSweeperMaxPerCycle,
+        retryIntervalSeconds: this.settings.refundSweeperRetryIntervalSeconds,
+      });
+      if (result.refunded || result.unreadable || result.refused || result.failed || result.skipped) {
+        this.logger.log(
+          `Sweeper: refunded=${result.refunded} unreadable=${result.unreadable} refused=${result.refused} ` +
+            `failed=${result.failed} dead_letter=${result.dead_letter} skipped=${result.skipped}`,
+        );
       }
-      const cleaned = await this.store.cleanup(86400);
-      if (cleaned.deleted) this.logger.log(`Sweeper: cleaned ${cleaned.deleted} old tasks`);
-      if (cleaned.preserved_open) {
-        this.logger.warn(`Sweeper: ${cleaned.preserved_open} old task(s) kept — escrow may still hold funds`);
-      }
-      await this.store.cleanupNonces(300);
-    } catch (error) {
-      this.logger.error(`Sweeper: unexpected error: ${errorMessage(error)}`);
-    } finally {
-      this.running = false;
     }
+    const cleaned = await this.store.cleanup(86400);
+    if (cleaned.deleted) this.logger.log(`Sweeper: cleaned ${cleaned.deleted} old tasks`);
+    if (cleaned.preserved_open) {
+      this.logger.warn(`Sweeper: ${cleaned.preserved_open} old task(s) kept — escrow may still hold funds`);
+    }
+    await this.store.cleanupNonces(300);
   }
 }

@@ -1,3 +1,4 @@
+import { attempt } from '@brujula/http';
 import { Inject, Injectable, Logger, type OnApplicationBootstrap, type OnModuleDestroy } from '@nestjs/common';
 import { rpc, scValToNative } from '@stellar/stellar-sdk';
 import { errorMessage } from '@/marketplace/common/py';
@@ -92,12 +93,7 @@ export function decodeEvent(
 ): Omit<StoredEvent, 'closed_at'> & { closedAtIso: string } | null {
   const contractId = raw.contractId ? raw.contractId.toString() : '';
   const spec = contractId === escrowId ? ESCROW_SPEC : REGISTRY_SPEC;
-  let parsed: { name: string; data: Record<string, unknown> } | undefined;
-  try {
-    parsed = spec.parseEvent(raw.topic, raw.value);
-  } catch {
-    parsed = undefined;
-  }
+  const parsed = attempt(() => spec.parseEvent(raw.topic, raw.value));
   if (!parsed) return null;
   const body = toJson(parsed.data) as Record<string, unknown>;
   // `name` is the struct name as the spec declares it (`EscrowFunded`); fall back to the first topic.
@@ -148,17 +144,16 @@ export class EscrowEventIndexer implements OnApplicationBootstrap, OnModuleDestr
     if (this.running) return 0;
     this.running = true;
     let stored = 0;
-    try {
+    const readAll = async () => {
       for (let page = 0; page < 50; page++) {
         const count = await this.readPage();
         stored += count.stored;
         if (count.read < PAGE) break;
       }
-    } catch (error) {
-      this.logger.warn(`getEvents failed: ${errorMessage(error)}`);
-    } finally {
-      this.running = false;
-    }
+    };
+    await readAll()
+      .catch((error: unknown) => this.logger.warn(`getEvents failed: ${errorMessage(error)}`))
+      .finally(() => (this.running = false));
     return stored;
   }
 

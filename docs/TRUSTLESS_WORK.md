@@ -55,24 +55,19 @@ The V1 contract has no deadlines, so the server enforces them. `payments.keeper.
 A delivery that reached the contract in time is never taken back automatically. A dispute the client opens is decided
 by a person: an admin (`CODE_REVIEW_ADMIN_IDS`), from the dashboard.
 
-## The API (`/api/payments`)
+## The API
 
-Errors are `{"detail": {"code", "message"}}`. "Wallet" is the wallet session; "approved" also needs the wallet linked to
-a person approved on the waitlist; "admin" is a GitHub session.
+`/api/v2/payments` for the client, `/api/v2/disputes` for the administrators; the addresses are in [`API_V2.md`](API_V2.md).
+A payment goes like this:
 
-| Route | Who | |
-|---|---|---|
-| `GET /config` | anyone | network, token, platform and resolver addresses, allowed contract code, fee, agents this server delivers for |
-| `GET /` | wallet | the wallet's payments |
-| `POST /` `{agent, task}` | approved | a new `draft` at the agent's registry price |
-| `GET /:id` | its client | the payment, synced with the contract (`stale: true` when the ledger could not be read) |
-| `POST /:id/transactions` `{step, reason?}` | its client | an unsigned transaction for `deploy`, `fund`, `approve`, `release` or `dispute` |
-| `POST /:id/submit` `{signed_xdr}` | its client | relays a transaction prepared here, once signed |
-| `POST /:id/execute` | its client, approved | runs the agent; server-sent events: `log` with `{stage: working \| recording \| returning}` and a last `complete` with the payment |
-| `GET /:id/evidence` | anyone with the id | the evidence document and its check against the hash on the contract |
-| `GET /:id/zip` | its client | the delivery |
-| `GET /disputes` | admin | open disputes |
-| `POST /:id/decision` `{client_amount_usdc, note}` | admin | splits a disputed payment |
+1. `POST /payments` with `{ agent, task }` agrees on it at the price of the registry. It is a `draft`: nothing is on Stellar.
+2. For each step (`deploy`, `fund`, `approve`, `release`, `dispute`), `POST /payments/:id/transactions` prepares the transaction,
+   the client's wallet signs it and `POST /payments/:id/submissions` sends it. Only transactions prepared here are sent.
+3. `POST /payments/:id/execute` runs the agent, as server-sent events: `log` with
+   `{ stage: working | recording | returning }` and a last `complete` with the payment.
+4. `GET /payments/:id` synchronises it with the contract. `stale: true` means Stellar could not be read.
+5. Anybody with the id reads the evidence (`/evidence`); only the client downloads the delivery (`/package`).
+6. An administrator splits a disputed payment with `POST /disputes/:id/decision`.
 
 The evidence is the same `brujula-evidence/1` document as before ([`EVIDENCE_FORMAT.md`](EVIDENCE_FORMAT.md)), with the
 Trustless Work contract in `escrow_contract` and the payment id in `task_id`. Its SHA-256 is the `evidence` field of the
@@ -86,7 +81,7 @@ contract's only milestone.
 3. For each agent: register it in `tool-registry-v2` with a payout account that has a USDC trustline, fund its delivery
    key with XLM, and add the key to `AGENT_DELIVERY_SECRETS`.
 4. Set the `TRUSTLESS_WORK_*` variables of [`apps/api/.env.example`](../apps/api/.env.example). Without the key, the
-   platform address and the resolver key, the routes answer 503 `not_configured`.
+   platform address and the resolver key, `/payments` answers 503 `not_configured`.
 5. Set `TRUSTLESS_WORK_WASM_HASHES` to the hash of the contract Trustless Work deploys. The server
    checks it on the deploy and again on the contract it created, before the deposit. Empty accepts any code on testnet;
    on the public network payments stay off without it. Build the dashboard with the same list.

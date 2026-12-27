@@ -1,5 +1,6 @@
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import { PG_POOL } from '@brujula/database';
+import { attempt } from '@brujula/http';
 import type { Pool } from 'pg';
 import { pyHead } from '@/marketplace/common/py';
 import { KnowledgeExtractor } from '@/marketplace/hebbian/extractor';
@@ -64,21 +65,14 @@ export class ResearchKnowledgeStore {
   /** LLM callable for the extractor: "[]" when unconfigured or on any error. */
   async llmCall(prompt: string): Promise<string> {
     if (!this.provider?.baseUrl || !this.provider.apiKey) return '[]';
-    try {
-      const content = await chatCompletion(
-        this.provider,
-        {
-          model: this.provider.model || 'llama-3.1-8b-instruct',
-          messages: [{ role: 'user', content: prompt }],
-          temperature: 0,
-          max_tokens: 512,
-        },
-        { fetch: this.http },
-      );
-      return content || '[]';
-    } catch {
-      return '[]';
-    }
+    const body = {
+      model: this.provider.model || 'llama-3.1-8b-instruct',
+      messages: [{ role: 'user', content: prompt }],
+      temperature: 0,
+      max_tokens: 512,
+    };
+    const content = await chatCompletion(this.provider, body, { fetch: this.http }).catch(() => null);
+    return content || '[]';
   }
 
   /** TF-IDF + Hebbian boost retrieval. */
@@ -129,13 +123,8 @@ export class ResearchKnowledgeStore {
 /** `query_hebbian`: a recommended handle and its confidence, or `[null, 0]`. */
 export function queryHebbian(knowledge: ResearchKnowledgeStore | null, capabilities: string[]): [string | null, number] {
   if (!knowledge) return [null, 0];
-  let results: SearchResult[];
-  try {
-    results = knowledge.search(capabilities.join(' '), 10);
-  } catch {
-    return [null, 0];
-  }
-  if (!results.length) return [null, 0];
+  const results = attempt(() => knowledge.search(capabilities.join(' '), 10));
+  if (!results?.length) return [null, 0];
   const maxBy = (items: SearchResult[]) =>
     items.reduce((best, r) => ((r.confidence ?? 0) > (best.confidence ?? 0) ? r : best), items[0] as SearchResult);
   const agentResults = results.filter((r) => typeof r.source === 'string' && r.source.startsWith('agent:'));
@@ -154,12 +143,7 @@ export async function reinforceHebbian(
   capability: string,
   handle: string,
 ): Promise<void> {
-  if (!knowledge) return;
-  try {
-    await knowledge.ingest(capability, handle);
-  } catch {
-    // best effort, as in the original
-  }
+  await knowledge?.ingest(capability, handle).catch(() => undefined);
 }
 
 /** `store_output`: ingest a compliant output and store a findable association node. */
@@ -171,25 +155,22 @@ export async function storeOutput(
   capabilities: string[],
 ): Promise<string | null> {
   if (!knowledge || !output) return null;
-  try {
-    const capKey = capabilities.join(' ');
+  const capKey = capabilities.join(' ');
+  const store = async () => {
     await knowledge.ingest(`${capKey}: ${task}`, output);
-    return await knowledge.storeFinding(`${handle} agent completed ${capKey} task: ${pyHead(task, 100)}`, `agent:${handle}`, 0.85, capKey);
-  } catch {
-    return null;
-  }
+    return knowledge.storeFinding(`${handle} agent completed ${capKey} task: ${pyHead(task, 100)}`, `agent:${handle}`, 0.85, capKey);
+  };
+  return store().catch(() => null);
 }
 
 /** `get_personality_prompt`: "" when unavailable or the graph is too small. */
 export function getPersonalityPrompt(knowledge: ResearchKnowledgeStore | null): string {
-  if (!knowledge) return '';
-  try {
-    if (knowledge.graph.nodes.size < 5) return '';
+  if (!knowledge || knowledge.graph.nodes.size < 5) return '';
+  const build = () => {
     const model = new IntrospectionEngine(knowledge.graph).computeSelfModel();
     return buildPersonalityPrompt(new PersonalitySynthesizer().synthesize(model));
-  } catch {
-    return '';
-  }
+  };
+  return attempt(build) ?? '';
 }
 
 /**
@@ -204,19 +185,13 @@ export class KnowledgeService {
   constructor(@Inject(PG_POOL) private readonly pool: Pool) {}
 
   async load(): Promise<ResearchKnowledgeStore | null> {
-    try {
-      const persistence = new GraphPersistence(this.pool);
-      await persistence.ensureTables();
-      let graph: KnowledgeGraph;
-      try {
-        graph = await persistence.loadGraph();
-      } catch (error) {
-        this.logger.warn(`Hebbian graph could not be loaded, starting empty: ${String(error)}`);
-        graph = new KnowledgeGraph();
-      }
-      return new ResearchKnowledgeStore(graph, persistence, activeProvider());
-    } catch {
-      return null;
-    }
+    const persistence = new GraphPersistence(this.pool);
+    const ready = await persistence.ensureTables().then(() => true, () => false);
+    if (!ready) return null;
+    const graph = await persistence.loadGraph().catch((error: unknown) => {
+      this.logger.warn(`Hebbian graph could not be loaded, starting empty: ${String(error)}`);
+      return new KnowledgeGraph();
+    });
+    return new ResearchKnowledgeStore(graph, persistence, activeProvider());
   }
 }

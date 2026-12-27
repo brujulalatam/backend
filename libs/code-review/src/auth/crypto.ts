@@ -1,4 +1,5 @@
 import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import { attempt } from '@brujula/http';
 
 /** Separate keys for GitHub tokens at rest and for the OAuth state cookie, derived from one secret. */
 export interface SessionKeys {
@@ -23,13 +24,12 @@ export function encrypt(plain: string, key: Buffer): string {
 export function decrypt(sealed: string, key: Buffer): string | null {
   const [version, iv, tag, body] = sealed.split('.');
   if (version !== 'v1' || !iv || !tag || body === undefined) return null;
-  try {
+  const plain = attempt(() => {
     const decipher = createDecipheriv('aes-256-gcm', key, Buffer.from(iv, 'base64url'));
     decipher.setAuthTag(Buffer.from(tag, 'base64url'));
     return Buffer.concat([decipher.update(Buffer.from(body, 'base64url')), decipher.final()]).toString('utf8');
-  } catch {
-    return null;
-  }
+  });
+  return plain ?? null;
 }
 
 /** Encrypts a value with an expiry; the result is cookie-safe (Lyzard's `seal`). */
@@ -41,12 +41,8 @@ export function seal(value: unknown, key: Buffer, ttlSeconds: number, now = Date
 export function unseal<T>(token: string, key: Buffer, now = Date.now()): T | null {
   const plain = decrypt(token, key);
   if (plain === null) return null;
-  try {
-    const parsed = JSON.parse(plain) as { exp: number; value: T };
-    return typeof parsed.exp === 'number' && parsed.exp > Math.floor(now / 1000) ? parsed.value : null;
-  } catch {
-    return null;
-  }
+  const parsed = attempt(() => JSON.parse(plain) as { exp?: number; value: T } | null);
+  return typeof parsed?.exp === 'number' && parsed.exp > Math.floor(now / 1000) ? parsed.value : null;
 }
 
 /** Random, URL-safe. */

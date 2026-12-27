@@ -1,3 +1,4 @@
+import { attempt } from '@brujula/http';
 import {
   Address,
   FeeBumpTransaction,
@@ -46,12 +47,8 @@ function invocation(args: xdr.InvokeContractArgs): { contract: string; fn: strin
 }
 
 export function parseEnvelope(xdrText: string, passphrase: string): CheckedEnvelope {
-  let tx: Transaction | FeeBumpTransaction;
-  try {
-    tx = TransactionBuilder.fromXDR(xdrText, passphrase);
-  } catch {
-    throw new EnvelopeError('Not a transaction envelope');
-  }
+  const tx = attempt(() => TransactionBuilder.fromXDR(xdrText, passphrase));
+  if (!tx) throw new EnvelopeError('Not a transaction envelope');
   if (tx instanceof FeeBumpTransaction) throw new EnvelopeError('Fee-bump envelopes are not accepted');
   return { tx, hash: Buffer.from(tx.hash()).toString('hex') };
 }

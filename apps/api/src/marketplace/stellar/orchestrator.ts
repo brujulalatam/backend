@@ -1,3 +1,4 @@
+import { attempt } from '@brujula/http';
 import { Inject, Injectable, Optional } from '@nestjs/common';
 import { Keypair } from '@stellar/stellar-sdk';
 import { MARKETPLACE_SETTINGS, type MarketplaceSettings } from '@/marketplace/config/settings';
@@ -28,10 +29,6 @@ export class Orchestrator {
 
   /** The public key, or null when unset or malformed (used by the health snapshot). */
   publicKeyOrNull(): string | null {
-    try {
-      return this.keypair()?.publicKey() ?? null;
-    } catch {
-      return null;
-    }
+    return attempt(() => this.keypair()?.publicKey()) ?? null;
   }
 }

@@ -1,13 +1,12 @@
 import { Inject, Injectable } from '@nestjs/common';
+import { ApiError, attempt, type ErrorCode, messageOf, parseJson } from '@brujula/http';
 import { Asset } from '@stellar/stellar-sdk';
-import { fixed7, pyB64decode, pyJsonDumps, sleep } from '@/marketplace/common/py';
+import { fixed7, pyB64decode, pyFloatStr, pyJsonDumps, pyRound, sleep } from '@/marketplace/common/py';
 import { MARKETPLACE_SETTINGS, type MarketplaceSettings } from '@/marketplace/config/settings';
-import { HttpError } from '@/marketplace/http/errors';
 import { fetchWithTimeout, StellarChain } from '@/marketplace/stellar/chain';
 import { TaskStore } from '@/marketplace/store/task-store';
-import { pyFloatStr, pyRound } from '@/marketplace/common/py';
 import { waitForTxConfirmation } from '@/marketplace/stellar/soroban';
-import { PaymentTransactionError, verifyPaymentTransaction } from '@/marketplace/x402/payment-transaction';
+import { PaymentTransactionError, type VerifiedTransfer, verifyPaymentTransaction } from '@/marketplace/x402/payment-transaction';
 
 /**
  * The x402 payment gate. Port of `research_agent.x402_middleware`.
@@ -28,6 +27,19 @@ export interface Estimate {
   rate_breakdown?: unknown[];
 }
 
+/** What a paid call costs. The names are the ones of the x402 protocol. */
+export interface Quote {
+  /** The least to pay, in USDC. */
+  price: string;
+  estimated_cost?: string;
+  budget_ceiling?: string;
+  rate_breakdown?: unknown[];
+  network: string;
+  payTo: string;
+  token: string | null;
+  facilitatorUrl: string;
+}
+
 export interface VerificationResult {
   success?: boolean;
   txHash?: string;
@@ -42,7 +54,7 @@ export interface PaymentContext {
   escrowTaskId: string;
   /** The payer the verification reported (the account the funds came from), or "". */
   walletAddress: string;
-  /** The wallet that authenticated the request (Bearer session or X-Wallet-Auth), or "". */
+  /** The wallet signed in, or "". */
   callerWallet: string;
   txHash: string;
   paymentResponse: string;
@@ -65,7 +77,7 @@ export interface GateOptions {
    * PAYMENT-SIGNATURE can neither be used nor burnt by someone else.
    */
   callerWallet?: string | null;
-  /** Extra checks on a verified payment, run before its nonce is claimed. Throw `HttpError` to refuse. */
+  /** Extra checks on a verified payment, run before its nonce is claimed. Throw `ApiError` to refuse. */
   beforeClaim?: (payment: VerifiedPayment) => Promise<void>;
 }
 
@@ -98,11 +110,7 @@ export interface ExpectedToken {
  */
 function isToken(code: string | undefined, issuer: string | undefined, token: ExpectedToken): boolean {
   if (!code || !issuer) return false;
-  try {
-    return new Asset(code, issuer).contractId(token.passphrase) === token.contractId;
-  } catch {
-    return false;
-  }
+  return attempt(() => new Asset(code, issuer).contractId(token.passphrase)) === token.contractId;
 }
 
 /** A decimal USDC string (as quoted) in base units, rounded up so a payment never covers less than the quote. */
@@ -237,43 +245,25 @@ export class X402Service {
   }
 
   /** The quote advertised in `PAYMENT-REQUIRED`. Estimator failures fall back to the flat price. */
-  async buildPaymentRequired(
-    priceUsdc: string,
-    payTo: string,
-    estimate: (() => Promise<Estimate>) | null,
-  ): Promise<Record<string, unknown>> {
-    const flat = {
-      price: priceUsdc,
-      network: this.settings.x402.network,
+  async quote(priceUsdc: string, payTo: string, estimate: (() => Promise<Estimate>) | null): Promise<Quote> {
+    const { network, usdcAddress, facilitatorUrl, budgetMargin } = this.settings.x402;
+    const estimated = await estimate?.().catch(() => null);
+    const cost = typeof estimated?.estimated_cost === 'string' ? Number(estimated.estimated_cost) : Number.NaN;
+    if (!estimated || Number.isNaN(cost)) return { price: priceUsdc, network, payTo, token: usdcAddress, facilitatorUrl };
+    const ceiling = pyFloatStr(pyRound(cost * budgetMargin, 7));
+    return {
+      price: ceiling,
+      estimated_cost: estimated.estimated_cost,
+      budget_ceiling: ceiling,
+      rate_breakdown: estimated.rate_breakdown ?? [],
+      network,
       payTo,
-      token: this.settings.x402.usdcAddress,
-      facilitatorUrl: this.settings.x402.facilitatorUrl,
+      token: usdcAddress,
+      facilitatorUrl,
     };
-    if (!estimate) return flat;
-    try {
-      const est = await estimate();
-      const estCost = Number(est.estimated_cost);
-      if (typeof est.estimated_cost !== 'string' || Number.isNaN(estCost)) throw new Error('bad estimate');
-      const ceiling = pyFloatStr(pyRound(estCost * this.settings.x402.budgetMargin, 7));
-      return {
-        price: ceiling,
-        estimated_cost: est.estimated_cost,
-        budget_ceiling: ceiling,
-        rate_breakdown: est.rate_breakdown ?? [],
-        network: this.settings.x402.network,
-        payTo,
-        token: this.settings.x402.usdcAddress,
-        facilitatorUrl: this.settings.x402.facilitatorUrl,
-      };
-    } catch {
-      return flat;
-    }
   }
 
-  /**
-   * Run the gate. Returns null when x402 is disabled, otherwise the payment
-   * context; throws `HttpError` for 400/402/403/502.
-   */
+  /** Run the gate. Returns null when x402 is off, otherwise the payment; refuses with `ApiError`. */
   async gate(
     paymentSignature: string | undefined,
     priceUsdc: string,
@@ -282,151 +272,109 @@ export class X402Service {
     options: GateOptions = {},
   ): Promise<PaymentContext | null> {
     if (!this.enabled) return null;
+    const quote = await this.quote(priceUsdc, payTo, estimate);
+    const ask: Ask = { quote, payTo, minimum: quote.price, header: Buffer.from(pyJsonDumps(quote), 'utf8').toString('base64') };
+    if (!paymentSignature) throw unpaid('payment_required', ask);
 
-    const payload = await this.buildPaymentRequired(priceUsdc, payTo, estimate);
-    const paymentRequiredB64 = Buffer.from(pyJsonDumps(payload), 'utf8').toString('base64');
-    const quotedMinimum = String(payload.budget_ceiling ?? payload.price ?? priceUsdc);
+    const bytes = attempt(() => pyB64decode(paymentSignature));
+    if (!bytes) throw new ApiError('payment_malformed');
+    const parsed = parseJson(bytes.toString('utf8'));
+    const sent = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : null;
+    if (sent && typeof sent.transaction === 'string' && sent.transaction) return this.settleSignedTransfer(sent, ask, options);
 
-    if (!paymentSignature) {
-      throw new HttpError(402, 'Payment Required', { 'PAYMENT-REQUIRED': paymentRequiredB64 });
-    }
-    let sigBytes: Buffer;
-    try {
-      sigBytes = pyB64decode(paymentSignature);
-    } catch {
-      throw new HttpError(400, 'Malformed PAYMENT-SIGNATURE header');
-    }
-    const sigData = (() => {
-      try {
-        const parsed: unknown = JSON.parse(sigBytes.toString('utf8'));
-        return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : null;
-      } catch {
-        return null;
-      }
-    })();
+    const result =
+      (await this.callFacilitatorVerify(paymentSignature, ask.header).catch(() => null)) ??
+      (await this.verifyNamedTransaction(String(sent?.txHash ?? ''), ask));
+    if (!result) throw new ApiError('payment_unverified');
+    if (!result.success) throw unpaid('payment_rejected', ask);
 
-    if (sigData && typeof sigData.transaction === 'string' && sigData.transaction) {
-      return this.settleSignedTransfer(sigData, payTo, quotedMinimum, paymentRequiredB64, options);
-    }
-
-    let result: VerificationResult | null = null;
-    try {
-      result = await this.callFacilitatorVerify(paymentSignature, paymentRequiredB64);
-    } catch {
-      try {
-        const txHash = sigData ? String(sigData.txHash ?? '') : '';
-        if (sigData && txHash) {
-          result = await this.verifyTxOnHorizon(txHash, payTo, quotedMinimum);
-          if (result && !result.success) {
-            await sleep(3000);
-            result = await this.verifyTxOnHorizon(txHash, payTo, quotedMinimum);
-          }
-        }
-      } catch {
-        // Horizon unreachable too: `result` keeps whatever it had.
-      }
-    }
-
-    if (result === null) {
-      throw new HttpError(502, 'Payment verification failed — facilitator and Horizon both unreachable');
-    }
-    if (!result.success) {
-      throw new HttpError(402, 'Payment rejected', { 'PAYMENT-REQUIRED': paymentRequiredB64 });
-    }
     const payer = String(result.wallet_address ?? '');
     const callerWallet = options.callerWallet ?? '';
-    if (callerWallet && !payer) throw new HttpError(403, 'Payment verification did not identify the paying wallet');
-    if (callerWallet && payer !== callerWallet) {
-      throw new HttpError(403, 'Payment was made by a different wallet than the authenticated one');
-    }
-    const escrowTaskId = sigData ? String(sigData.task_id ?? '') : '';
-    await options.beforeClaim?.({
-      escrowTaskId,
+    if (callerWallet && !payer) throw new ApiError('payer_unknown');
+    if (callerWallet && payer !== callerWallet) throw new ApiError('payer_mismatch');
+    const payment = {
+      escrowTaskId: String(sent?.task_id ?? ''),
       walletAddress: payer,
       callerWallet,
       txHash: String(result.txHash ?? ''),
-      quotedMinimum,
-    });
-    // Payment nonces are kept for good (the 5-minute cleanup skips this
-    // prefix): the original pruned them with the challenge nonces, so the
-    // same transaction verified again once it was five minutes old.
-    const nonce = result.nonce;
-    if (nonce && !(await this.store.claimNonce(`x402-payment:${String(nonce)}`))) {
-      throw new HttpError(403, 'Replay detected');
-    }
-    const paymentResponse = Buffer.from(
-      pyJsonDumps({ success: true, txHash: result.txHash ?? '' }),
-      'utf8',
-    ).toString('base64');
-    return {
-      escrowTaskId,
-      walletAddress: payer,
-      callerWallet,
-      txHash: String(result.txHash ?? ''),
-      paymentResponse,
     };
+    await options.beforeClaim?.({ ...payment, quotedMinimum: ask.minimum });
+    if (result.nonce) await this.claim(String(result.nonce));
+    return { ...payment, paymentResponse: receipt(payment.txHash) };
+  }
+
+  /** A payment that only names its transaction, read from Horizon; once more after 3 s if it is not there yet. */
+  private async verifyNamedTransaction(txHash: string, { payTo, minimum }: Ask): Promise<VerificationResult | null> {
+    if (!txHash) return null;
+    const first = await this.verifyTxOnHorizon(txHash, payTo, minimum).catch(() => null);
+    if (!first || first.success) return first;
+    await sleep(3000);
+    return this.verifyTxOnHorizon(txHash, payTo, minimum).catch(() => first);
+  }
+
+  /** A payment works once. Its claim is kept for good, longer than the sign-in nonces (see `TaskStore.cleanupNonces`). */
+  private async claim(nonce: string): Promise<void> {
+    if (!(await this.store.claimNonce(`x402-payment:${nonce}`))) throw new ApiError('payment_replayed');
   }
 
   /**
    * The "exact" scheme: verify the signed transfer from its bytes, bind it to the caller, claim its hash once,
-   * then send it and wait for the ledger. Throws `HttpError` (402 for a payment that does not pay the quote or
-   * fails on chain, 403 for someone else's payment or a replay).
+   * then send it and wait for the ledger.
    */
-  private async settleSignedTransfer(
-    sigData: Record<string, unknown>,
-    payTo: string,
-    quotedMinimum: string,
-    paymentRequiredB64: string,
-    options: GateOptions,
-  ): Promise<PaymentContext> {
-    const token = this.settings.x402.usdcAddress;
-    if (!token) throw new HttpError(503, 'X402_USDC_ADDRESS is not configured');
-    const server = this.chain.rpc();
-    let currentLedger: number | undefined;
-    try {
-      currentLedger = (await server.getLatestLedger()).sequence;
-    } catch {
-      currentLedger = undefined;
-    }
-    let verified;
-    try {
-      verified = verifyPaymentTransaction(String(sigData.transaction), {
-        passphrase: this.settings.stellar.passphrase,
-        token,
-        payTo,
-        minAmount: quoteToUnits(quotedMinimum),
-        currentLedger,
-      });
-    } catch (error) {
-      if (error instanceof PaymentTransactionError) {
-        throw new HttpError(402, `Payment rejected: ${error.message}`, { 'PAYMENT-REQUIRED': paymentRequiredB64 });
-      }
-      throw error;
-    }
+  private async settleSignedTransfer(sent: Record<string, unknown>, ask: Ask, options: GateOptions): Promise<PaymentContext> {
+    const verified = await this.verifySignedTransfer(String(sent.transaction), ask);
     const callerWallet = options.callerWallet ?? '';
-    if (callerWallet && verified.payer !== callerWallet) {
-      throw new HttpError(403, 'Payment was made by a different wallet than the authenticated one');
-    }
-    const escrowTaskId = String(sigData.task_id ?? '');
-    await options.beforeClaim?.({
-      escrowTaskId,
-      walletAddress: verified.payer,
-      callerWallet,
-      txHash: verified.hash,
-      quotedMinimum,
+    if (callerWallet && verified.payer !== callerWallet) throw new ApiError('payer_mismatch');
+    const payment = { escrowTaskId: String(sent.task_id ?? ''), walletAddress: verified.payer, callerWallet, txHash: verified.hash };
+    await options.beforeClaim?.({ ...payment, quotedMinimum: ask.minimum });
+    await this.claim(verified.hash);
+    await this.send(verified).catch((error: unknown) => {
+      throw unpaid('payment_failed_on_chain', ask, messageOf(error));
     });
-    if (!(await this.store.claimNonce(`x402-payment:${verified.hash}`))) throw new HttpError(403, 'Replay detected');
-    try {
-      const sent = await server.sendTransaction(verified.tx);
-      if (sent.status === 'ERROR') throw new Error('rejected by the network');
-      const confirmation = await waitForTxConfirmation(server, sent.hash, 30, 1);
-      if (confirmation.status !== 'SUCCESS') throw new Error(confirmation.error ?? confirmation.status);
-    } catch (error) {
-      throw new HttpError(402, `Payment transaction failed on chain: ${(error as Error).message}`, {
-        'PAYMENT-REQUIRED': paymentRequiredB64,
-      });
-    }
-    const paymentResponse = Buffer.from(pyJsonDumps({ success: true, txHash: verified.hash }), 'utf8').toString('base64');
-    return { escrowTaskId, walletAddress: verified.payer, callerWallet, txHash: verified.hash, paymentResponse };
+    return { ...payment, paymentResponse: receipt(verified.hash) };
   }
+
+  private async verifySignedTransfer(transaction: string, ask: Ask): Promise<VerifiedTransfer> {
+    const token = this.settings.x402.usdcAddress;
+    if (!token) throw new ApiError('not_configured');
+    const currentLedger = await this.chain.rpc().getLatestLedger().then(({ sequence }) => sequence, () => undefined);
+    const expected = {
+      passphrase: this.settings.stellar.passphrase,
+      token,
+      payTo: ask.payTo,
+      minAmount: quoteToUnits(ask.minimum),
+      currentLedger,
+    };
+    const verify = async () => verifyPaymentTransaction(transaction, expected);
+    return verify().catch((error: unknown) => {
+      throw error instanceof PaymentTransactionError ? unpaid('payment_rejected', ask, error.message) : error;
+    });
+  }
+
+  private async send({ tx }: VerifiedTransfer): Promise<void> {
+    const server = this.chain.rpc();
+    const sent = await server.sendTransaction(tx);
+    if (sent.status === 'ERROR') throw new Error('rejected by the network');
+    const confirmation = await waitForTxConfirmation(server, sent.hash, 30, 1);
+    if (confirmation.status !== 'SUCCESS') throw new Error(confirmation.error ?? confirmation.status);
+  }
+}
+
+/** What the caller is asked to pay. */
+interface Ask {
+  quote: Quote;
+  payTo: string;
+  /** The least a payment has to move, in USDC. */
+  minimum: string;
+  /** The quote as the `PAYMENT-REQUIRED` header carries it. */
+  header: string;
+}
+
+/** A refusal that comes with the quote, so whoever calls can pay and try again. */
+function unpaid(code: ErrorCode, { quote, header }: Ask, reason?: string): ApiError {
+  return new ApiError(code, { data: { quote, ...(reason ? { reason } : {}) }, headers: { 'PAYMENT-REQUIRED': header } });
+}
+
+function receipt(txHash: string): string {
+  return Buffer.from(pyJsonDumps({ success: true, txHash }), 'utf8').toString('base64');
 }

@@ -1,3 +1,5 @@
+import { attempt } from '@brujula/http';
+
 function hasUnsafeChars(text: string): boolean {
   for (const char of text) {
     const code = char.charCodeAt(0);
@@ -16,13 +18,8 @@ export const DEFAULT_RETURN_TO = '/code-review';
  */
 export function safeReturnTo(path: string | null | undefined, fallback = DEFAULT_RETURN_TO): string {
   if (!path || path.length > 300 || !path.startsWith('/') || hasUnsafeChars(path)) return fallback;
-  let resolved: URL;
-  try {
-    resolved = new URL(path, 'http://dashboard.invalid');
-  } catch {
-    return fallback;
-  }
-  if (resolved.origin !== 'http://dashboard.invalid') return fallback;
+  const resolved = attempt(() => new URL(path, 'http://dashboard.invalid'));
+  if (resolved?.origin !== 'http://dashboard.invalid') return fallback;
   const local = `${resolved.pathname}${resolved.search}${resolved.hash}`;
   if (!local.startsWith('/') || local.startsWith('//') || hasUnsafeChars(local)) return fallback;
   return local;

@@ -1,7 +1,4 @@
-/**
- * Shapes the dashboard gets from `/v1/code-review/*` (Contract B in docs/ARCHITECTURE.md) and the bot
- * sends to `/v1/bot/*` (Contract C, docs/bot-api.md). They mirror Lyzard's own types.
- */
+/** What the bot writes and the dashboard shows (docs/bot-api.md). They mirror Lyzard's own types. */
 
 export type Language = 'en' | 'es';
 export type Severity = 'critical' | 'major' | 'minor' | 'nit';

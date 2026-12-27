@@ -1,5 +1,5 @@
 import { Inject, Injectable } from '@nestjs/common';
-import { PG_POOL } from '@brujula/database';
+import { inTransaction, PG_POOL } from '@brujula/database';
 import type { Pool, PoolClient } from 'pg';
 import { KEEP_PER_REPO, newReportId, repoKey } from '@/reports/report';
 import type { Language, ProjectReport } from '@/types';
@@ -44,19 +44,14 @@ export class ReportsStore {
    */
   async createUnlessActive(input: NewReport, onCreate: (report: ProjectReport, client: PoolClient) => Promise<void>): Promise<{ report: ProjectReport; created: boolean }> {
     const key = repoKey(input.owner, input.repo);
-    const client = await this.pool.connect();
-    try {
-      await client.query('BEGIN');
+    return inTransaction(this.pool, async (client) => {
       await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`code-review:project:${key}`]);
       const active = await client.query<Row>(
         `SELECT report, ledger_key, installation_id FROM code_review_reports
          WHERE repo_key = $1 AND status IN ('queued', 'running') ORDER BY id DESC LIMIT 1`,
         [key],
       );
-      if (active.rows[0]) {
-        await client.query('COMMIT');
-        return { report: active.rows[0].report, created: false };
-      }
+      if (active.rows[0]) return { report: active.rows[0].report, created: false };
       const now = new Date();
       const report: ProjectReport = {
         id: newReportId(now),
@@ -88,14 +83,8 @@ export class ReportsStore {
            SELECT id FROM code_review_reports WHERE repo_key = $1 ORDER BY id DESC LIMIT $2)`,
         [key, KEEP_PER_REPO],
       );
-      await client.query('COMMIT');
       return { report, created: true };
-    } catch (error) {
-      await client.query('ROLLBACK').catch(() => undefined);
-      throw error;
-    } finally {
-      client.release();
-    }
+    });
   }
 
   async get(id: string): Promise<StoredReport | null> {

@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { attempt } from '@brujula/http';
 import {
   Address,
   buildAuthorizationEntryPreimage,
@@ -58,12 +59,8 @@ function sameInvocation(a: xdr.SorobanAuthorizedInvocation, contract: string, fn
 }
 
 export function verifyPaymentTransaction(signedXdr: string, expect: PaymentExpectations): VerifiedTransfer {
-  let envelope: Transaction | FeeBumpTransaction;
-  try {
-    envelope = TransactionBuilder.fromXDR(signedXdr, expect.passphrase);
-  } catch {
-    throw new PaymentTransactionError('The payment is not a transaction envelope');
-  }
+  const envelope = attempt(() => TransactionBuilder.fromXDR(signedXdr, expect.passphrase));
+  if (!envelope) throw new PaymentTransactionError('The payment is not a transaction envelope');
   if (envelope instanceof FeeBumpTransaction) throw new PaymentTransactionError('Fee-bump payments are not accepted');
   const tx = envelope;
   if (tx.operations.length !== 1) throw new PaymentTransactionError('The payment must hold exactly one operation');
@@ -77,16 +74,9 @@ export function verifyPaymentTransaction(signedXdr: string, expect: PaymentExpec
   if (String(call.functionName) !== 'transfer' || call.args.length !== 3) {
     throw new PaymentTransactionError('The payment must call transfer(from, to, amount)');
   }
-  let from: string;
-  let to: string;
-  let amount: bigint;
-  try {
-    from = String(scValToNative(call.args[0]!));
-    to = String(scValToNative(call.args[1]!));
-    const raw: unknown = scValToNative(call.args[2]!);
-    if (typeof raw !== 'bigint' || call.args[2]!.type !== 'scvI128') throw new Error('amount');
-    amount = raw;
-  } catch {
+  const transfer = attempt(() => call.args.map((arg) => scValToNative(arg) as unknown));
+  const [from, to, amount] = [String(transfer?.[0]), String(transfer?.[1]), transfer?.[2]];
+  if (typeof amount !== 'bigint' || call.args[2]!.type !== 'scvI128') {
     throw new PaymentTransactionError('The transfer arguments are malformed');
   }
   if (to !== expect.payTo) throw new PaymentTransactionError('The payment goes to a different recipient');
@@ -124,13 +114,7 @@ export function verifyPaymentTransaction(signedXdr: string, expect: PaymentExpec
       throw new PaymentTransactionError('The transfer is not authorized by the payer');
     }
     const hash = tx.hash();
-    const valid = tx.signatures.some((sig) => {
-      try {
-        return payer.verify(hash, sig.signature);
-      } catch {
-        return false;
-      }
-    });
+    const valid = tx.signatures.some((sig) => attempt(() => payer.verify(hash, sig.signature)));
     if (!valid) throw new PaymentTransactionError('The transaction is not signed by the payer for this network');
   }
   return { payer: from, to, amount, hash: Buffer.from(tx.hash()).toString('hex'), tx };

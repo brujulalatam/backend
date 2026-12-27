@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { Keypair } from '@stellar/stellar-sdk';
+import { attempt } from '@brujula/http';
 import { pyB64decodeStrict, pyFromHex } from '@/marketplace/common/py';
 
 /**
@@ -24,13 +25,8 @@ export function sep53Digest(message: string | Buffer): Buffer {
 function decodeSignature(signature: string): Buffer | null {
   const hex = pyFromHex(signature);
   if (hex && hex.length === 64) return hex;
-  try {
-    const raw = pyB64decodeStrict(signature);
-    if (raw.length === 64) return raw;
-  } catch {
-    // neither encoding
-  }
-  return null;
+  const raw = attempt(() => pyB64decodeStrict(signature));
+  return raw?.length === 64 ? raw : null;
 }
 
 /** Verify a SEP-53 signature over `challenge`. Never throws. */
@@ -38,9 +34,5 @@ export function verifyWalletSignature(publicKey: string, challenge: string, sign
   if (!challenge || !signature || !publicKey) return false;
   const signatureBytes = decodeSignature(signature);
   if (!signatureBytes) return false;
-  try {
-    return Keypair.fromPublicKey(publicKey).verify(sep53Digest(challenge), signatureBytes);
-  } catch {
-    return false;
-  }
+  return attempt(() => Keypair.fromPublicKey(publicKey).verify(sep53Digest(challenge), signatureBytes)) ?? false;
 }

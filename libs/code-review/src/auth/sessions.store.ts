@@ -1,5 +1,5 @@
 import { Inject, Injectable } from '@nestjs/common';
-import { PG_POOL } from '@brujula/database';
+import { inTransaction, PG_POOL } from '@brujula/database';
 import type { Pool } from 'pg';
 import { type SessionKeys, decrypt, encrypt, hashToken, randomToken, safeEqual } from '@/auth/crypto';
 import type { WebUser } from '@/types';
@@ -49,9 +49,7 @@ export class SessionsStore {
   async create(user: WebUser, githubToken: string, ttlSeconds: number, keys: SessionKeys, nonceHash: string): Promise<string> {
     const id = randomToken(16);
     const ticket = randomToken(32);
-    const client = await this.pool.connect();
-    try {
-      await client.query('BEGIN');
+    await inTransaction(this.pool, async (client) => {
       await client.query(
         `INSERT INTO code_review_sessions (id, user_id, login, user_json, github_token_enc, expires_at)
          VALUES ($1, $2, $3, $4::jsonb, $5, now() + make_interval(secs => $6))`,
@@ -61,13 +59,7 @@ export class SessionsStore {
         `INSERT INTO code_review_tickets (ticket_hash, session_id, nonce_hash, expires_at) VALUES ($1, $2, $3, now() + make_interval(secs => $4))`,
         [hashToken(ticket), id, nonceHash, TICKET_SECONDS],
       );
-      await client.query('COMMIT');
-    } catch (error) {
-      await client.query('ROLLBACK').catch(() => undefined);
-      throw error;
-    } finally {
-      client.release();
-    }
+    });
     return ticket;
   }
 

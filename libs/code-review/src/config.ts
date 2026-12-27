@@ -2,7 +2,7 @@
 export interface CodeReviewConfig {
   /** `GITHUB_WEBHOOK_SECRET`: verifies `X-Hub-Signature-256`. Null turns the webhook route off (503). */
   webhookSecret: string | null;
-  /** `BOT_API_KEY`: the bot's bearer token for `/v1/bot/*`. Null turns the bot API off (503). */
+  /** `BOT_API_KEY`: the bot's bearer token for `/api/v2/bot/*`. Null turns the bot API off (503). */
   botApiKey: string | null;
   /** `GITHUB_CLIENT_ID` + `GITHUB_CLIENT_SECRET`: the GitHub App's OAuth client. Null turns sign-in off. */
   oauth: { clientId: string; clientSecret: string } | null;

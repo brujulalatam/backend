@@ -2,7 +2,7 @@ import { Inject, Injectable, Logger, type OnApplicationBootstrap, type OnModuleD
 import { Keypair } from '@stellar/stellar-sdk';
 import { errorMessage, nowSeconds } from '@/marketplace/common/py';
 import { MARKETPLACE_SETTINGS, type MarketplaceSettings } from '@/marketplace/config/settings';
-import { ContractCallError, ContractsV2, type SentCall } from '@/marketplace/stellar/v2/contracts-v2';
+import { ContractCallError, type ContractKind, ContractsV2, type SentCall } from '@/marketplace/stellar/v2/contracts-v2';
 import { type EscrowState, EscrowV2Store } from '@/marketplace/store/escrow-v2-store';
 
 /**
@@ -70,33 +70,33 @@ export class EscrowKeeper implements OnApplicationBootstrap, OnModuleDestroy {
     }
     this.running = true;
     const cycle: KeeperCycle = { refunded: 0, released: 0, split: 0, claimed: 0, skipped: 0, failed: 0 };
-    try {
-      const max = this.settings.escrowV2.keeperMaxPerCycle;
-      for (const state of await this.store.dueForKeeper(now, ARBITRATION_TIMEOUT_SECONDS, max)) {
-        await this.close(keeper, state, cycle);
-      }
-      for (const state of await this.store.withDebts(max)) {
-        for (const recipient of Object.keys(state.owed)) {
-          const sent = await this.call(keeper, 'claim', { task_id: state.task_id, recipient }, cycle);
-          if (sent?.status === 'SUCCESS') cycle.claimed++;
-        }
-      }
-      if (now - this.lastTtlRun >= this.settings.escrowV2.ttlIntervalSeconds) {
-        await this.extendTtls(keeper);
-        this.lastTtlRun = now;
-      }
-      if (cycle.refunded || cycle.released || cycle.split || cycle.claimed || cycle.failed) {
-        this.logger.log(
-          `keeper: refunded=${cycle.refunded} released=${cycle.released} split=${cycle.split} ` +
-            `claimed=${cycle.claimed} skipped=${cycle.skipped} failed=${cycle.failed}`,
-        );
-      }
-    } catch (error) {
-      this.logger.error(`keeper: unexpected error: ${errorMessage(error)}`);
-    } finally {
-      this.running = false;
-    }
+    await this.work(keeper, now, cycle)
+      .catch((error: unknown) => this.logger.error(`keeper: unexpected error: ${errorMessage(error)}`))
+      .finally(() => (this.running = false));
     return cycle;
+  }
+
+  private async work(keeper: Keypair, now: number, cycle: KeeperCycle): Promise<void> {
+    const max = this.settings.escrowV2.keeperMaxPerCycle;
+    for (const state of await this.store.dueForKeeper(now, ARBITRATION_TIMEOUT_SECONDS, max)) {
+      await this.close(keeper, state, cycle);
+    }
+    for (const state of await this.store.withDebts(max)) {
+      for (const recipient of Object.keys(state.owed)) {
+        const sent = await this.call(keeper, 'claim', { task_id: state.task_id, recipient }, cycle);
+        if (sent?.status === 'SUCCESS') cycle.claimed++;
+      }
+    }
+    if (now - this.lastTtlRun >= this.settings.escrowV2.ttlIntervalSeconds) {
+      await this.extendTtls(keeper);
+      this.lastTtlRun = now;
+    }
+    if (cycle.refunded || cycle.released || cycle.split || cycle.claimed || cycle.failed) {
+      this.logger.log(
+        `keeper: refunded=${cycle.refunded} released=${cycle.released} split=${cycle.split} ` +
+          `claimed=${cycle.claimed} skipped=${cycle.skipped} failed=${cycle.failed}`,
+      );
+    }
   }
 
   private async close(keeper: Keypair, state: EscrowState, cycle: KeeperCycle): Promise<void> {
@@ -116,52 +116,52 @@ export class EscrowKeeper implements OnApplicationBootstrap, OnModuleDestroy {
     args: Record<string, unknown>,
     cycle: KeeperCycle,
   ): Promise<SentCall | null> {
-    try {
-      const sent = await this.contracts.invoke('escrow', fn, args, keeper);
-      if (sent.status !== 'SUCCESS') {
-        cycle.failed++;
-        this.logger.warn(`keeper: ${fn}(${JSON.stringify(args)}) ${sent.status}: ${sent.error ?? ''} tx=${sent.hash}`);
-      }
-      return sent;
-    } catch (error) {
-      // A simulation that fails means the escrow moved (or the clock of the RPC node is behind): try next cycle.
-      if (error instanceof ContractCallError) cycle.skipped++;
-      else {
-        cycle.failed++;
-        this.logger.warn(`keeper: ${fn}(${JSON.stringify(args)}) failed: ${errorMessage(error)}`);
-      }
+    const failed = (reason: string): null => {
+      cycle.failed++;
+      this.logger.warn(`keeper: ${fn}(${JSON.stringify(args)}) ${reason}`);
       return null;
-    }
+    };
+    const sent = await this.contracts.invoke('escrow', fn, args, keeper).catch((error: unknown) => {
+      if (!(error instanceof ContractCallError)) return failed(`failed: ${errorMessage(error)}`);
+      // A simulation that fails means the escrow moved (or the clock of the RPC node is behind): try next cycle.
+      cycle.skipped++;
+      return null;
+    });
+    if (sent && sent.status !== 'SUCCESS') failed(`${sent.status}: ${sent.error ?? ''} tx=${sent.hash}`);
+    return sent;
   }
 
   /** Extend the TTL of open escrows, of every registered agent and, through them, of both contracts. */
   async extendTtls(keeper: Keypair): Promise<number> {
     let extended = 0;
-    for (const state of await this.store.openStates(500)) {
-      try {
-        if ((await this.contracts.invoke('escrow', 'extend_ttl', { task_id: state.task_id }, keeper)).status === 'SUCCESS') {
-          extended++;
-        }
-      } catch (error) {
-        this.logger.warn(`keeper: extend_ttl(${state.task_id}) failed: ${errorMessage(error)}`);
-      }
+    for (const { task_id } of await this.store.openStates(500)) {
+      if (await this.extend(keeper, 'escrow', { task_id })) extended++;
     }
-    try {
+    for (const handle of await this.registeredHandles()) {
+      if (await this.extend(keeper, 'registry', { handle })) extended++;
+    }
+    return extended;
+  }
+
+  private async extend(keeper: Keypair, contract: ContractKind, args: Record<string, unknown>): Promise<boolean> {
+    const sent = await this.contracts.invoke(contract, 'extend_ttl', args, keeper).catch((error: unknown) => {
+      this.logger.warn(`keeper: ${contract} extend_ttl(${JSON.stringify(args)}) failed: ${errorMessage(error)}`);
+      return null;
+    });
+    return sent?.status === 'SUCCESS';
+  }
+
+  /** The agents of the registry, or the ones read before it stopped answering. */
+  private async registeredHandles(): Promise<string[]> {
+    const handles: string[] = [];
+    const readAll = async () => {
       const count = Number(await this.contracts.read('registry', 'count'));
       for (let start = 0; start < count; start += 50) {
         const agents = await this.contracts.read<{ handle: string }[]>('registry', 'list', { start, limit: 50 });
-        for (const agent of agents ?? []) {
-          try {
-            const sent = await this.contracts.invoke('registry', 'extend_ttl', { handle: agent.handle }, keeper);
-            if (sent.status === 'SUCCESS') extended++;
-          } catch (error) {
-            this.logger.warn(`keeper: registry extend_ttl(${agent.handle}) failed: ${errorMessage(error)}`);
-          }
-        }
+        handles.push(...(agents ?? []).map(({ handle }) => handle));
       }
-    } catch (error) {
-      this.logger.warn(`keeper: could not list agents for TTL extension: ${errorMessage(error)}`);
-    }
-    return extended;
+    };
+    await readAll().catch((error: unknown) => this.logger.warn(`keeper: could not list agents for TTL extension: ${errorMessage(error)}`));
+    return handles;
   }
 }

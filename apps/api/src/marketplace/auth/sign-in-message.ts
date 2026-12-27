@@ -1,4 +1,5 @@
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import { attempt } from '@brujula/http';
 import { StrKey } from '@stellar/stellar-sdk';
 
 /**
@@ -70,13 +71,8 @@ export function parseSignInMessage(message: string): SignInFields | null {
   const expiresAt = parseIso(field(lines[7], 'Expiration Time') ?? '');
   if (!audience || !network || !nonce || issuedAt === null || expiresAt === null) return null;
   if (!StrKey.isValidEd25519PublicKey(address)) return null;
-  let host: string;
-  try {
-    host = new URL(audience).host;
-  } catch {
-    return null;
-  }
-  if (lines[0] !== `${host} wants you to sign in with your Stellar account:`) return null;
+  const host = attempt(() => new URL(audience).host);
+  if (!host || lines[0] !== `${host} wants you to sign in with your Stellar account:`) return null;
   const fields = { address, audience, network, nonce, issuedAt, expiresAt };
   return renderSignInMessage(fields) === message ? fields : null;
 }

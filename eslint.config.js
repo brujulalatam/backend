@@ -22,4 +22,16 @@ export default tseslint.config(
       '@typescript-eslint/no-unused-vars': ['error', { argsIgnorePattern: '^_', varsIgnorePattern: '^_' }],
     },
   },
+  {
+    files: ['libs/{http,database,code-review}/src/**/*.ts', 'apps/api/src/**/*.ts'],
+    rules: {
+      'no-restricted-syntax': [
+        'error',
+        {
+          selector: 'TryStatement',
+          message: 'No try/catch: use `await call().catch(...)` and return early, or `attempt()` of @brujula/http for what is not a promise.',
+        },
+      ],
+    },
+  },
 );

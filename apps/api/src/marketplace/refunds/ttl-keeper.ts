@@ -34,25 +34,14 @@ export async function runKeeperCycle(options: {
   let skipped = 0;
   let failed = 0;
   for (const contractId of options.contracts) {
-    let liveUntil: number;
-    let current: number;
-    try {
-      [liveUntil, current] = await options.ttlFetcher(contractId);
-    } catch {
-      failed += 1;
-      continue;
-    }
-    if (!shouldExtend(liveUntil, current, options.thresholdLedgers)) {
+    const read = async () => options.ttlFetcher(contractId);
+    const extend = async () => options.ttlExtender(contractId, options.extendToLedgers);
+    const ledgers = await read().catch(() => null);
+    if (ledgers && !shouldExtend(...ledgers, options.thresholdLedgers)) {
       skipped += 1;
       continue;
     }
-    let ok: boolean;
-    try {
-      ok = await options.ttlExtender(contractId, options.extendToLedgers);
-    } catch {
-      failed += 1;
-      continue;
-    }
+    const ok = ledgers && (await extend().catch(() => false));
     if (ok) extended += 1;
     else failed += 1;
   }

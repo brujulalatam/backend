@@ -3,6 +3,7 @@ import { Controller, Get, HttpCode, Inject, Logger, Param, Post, Query, Req, Res
 import { StrKey } from '@stellar/stellar-sdk';
 import type { Request, Response } from 'express';
 import { errorMessage, errorWithType, nowSeconds } from '@/marketplace/common/py';
+import { formatUsdc, parseUsdc } from '@/marketplace/common/usdc';
 import { MARKETPLACE_SETTINGS, type MarketplaceSettings } from '@/marketplace/config/settings';
 import { DeliveryService } from '@/marketplace/escrow-v2/delivery.service';
 import { EscrowEventIndexer } from '@/marketplace/escrow-v2/event-indexer';
@@ -26,28 +27,9 @@ import { EscrowV2Store } from '@/marketplace/store/escrow-v2-store';
  * the signed ones, and reads what happened from the contracts and their events. The only keys it signs with are
  * the demo agents' delivery keys (`submit` only) and the keeper (fees for permissionless calls).
  */
-const USDC_DECIMALS = 7;
 const DEFAULT_DELIVERY_SECONDS = 3600;
 const DEFAULT_REVIEW_SECONDS = 86_400;
 const MAX_TASK_CHARS = 20_000;
-
-/** Exact decimal USDC → base units (7 decimals). Throws on anything that is not a positive plain decimal. */
-export function parseUsdc(text: string): bigint {
-  const trimmed = String(text).trim();
-  const match = /^(\d{1,12})(?:\.(\d{1,7}))?$/.exec(trimmed);
-  if (!match) throw new HttpError(400, `Invalid USDC amount '${text}' (up to 7 decimals)`);
-  const units = BigInt(match[1]!) * 10n ** BigInt(USDC_DECIMALS) + BigInt((match[2] ?? '').padEnd(USDC_DECIMALS, '0'));
-  return units;
-}
-
-export function formatUsdc(units: bigint | string): string {
-  const value = BigInt(units);
-  const negative = value < 0n;
-  const abs = negative ? -value : value;
-  const whole = abs / 10n ** BigInt(USDC_DECIMALS);
-  const fraction = (abs % 10n ** BigInt(USDC_DECIMALS)).toString().padStart(USDC_DECIMALS, '0').replace(/0+$/, '');
-  return `${negative ? '-' : ''}${whole}${fraction ? `.${fraction}` : ''}`;
-}
 
 function requireAccount(value: unknown, field: string): string {
   const text = String(value ?? '').trim();

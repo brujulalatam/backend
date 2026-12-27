@@ -22,6 +22,7 @@ import { AgentsController } from '@/marketplace/routes/agents.controller';
 import { EscrowV2Controller } from '@/marketplace/routes/escrow-v2.controller';
 import { HebbianController } from '@/marketplace/routes/hebbian.controller';
 import { HireController } from '@/marketplace/routes/hire.controller';
+import { PaymentsController } from '@/marketplace/routes/payments.controller';
 import { StellarHealth, SystemController } from '@/marketplace/routes/system.controller';
 import { TeamController } from '@/marketplace/routes/team.controller';
 import { VerifyController } from '@/marketplace/routes/verify.controller';
@@ -35,6 +36,10 @@ import { ContractsV2 } from '@/marketplace/stellar/v2/contracts-v2';
 import { EscrowV2Store } from '@/marketplace/store/escrow-v2-store';
 import { TaskRecords } from '@/marketplace/store/task-records';
 import { TaskStore } from '@/marketplace/store/task-store';
+import { PaymentsKeeper } from '@/marketplace/trustless-work/payments.keeper';
+import { PaymentsService } from '@/marketplace/trustless-work/payments.service';
+import { PaymentsStore } from '@/marketplace/trustless-work/payments.store';
+import { TrustlessWorkClient } from '@/marketplace/trustless-work/trustless-work.client';
 import { EscrowPayments } from '@/marketplace/x402/escrow-payments';
 import { Estimates } from '@/marketplace/x402/estimates';
 import { X402Service } from '@/marketplace/x402/x402.service';
@@ -58,6 +63,7 @@ export const MARKETPLACE_CONTROLLERS = [
   HebbianController,
   PmController,
   EscrowV2Controller,
+  PaymentsController,
 ];
 
 @Module({
@@ -93,6 +99,10 @@ export const MARKETPLACE_CONTROLLERS = [
     EscrowEventIndexer,
     EscrowKeeper,
     DeliveryService,
+    TrustlessWorkClient,
+    PaymentsStore,
+    PaymentsService,
+    PaymentsKeeper,
   ],
 })
 export class MarketplaceModule implements NestModule {

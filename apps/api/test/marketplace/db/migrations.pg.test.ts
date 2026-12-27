@@ -81,7 +81,11 @@ for (const [label, url] of targets) {
       const applied = await pool.query(
         "SELECT name FROM schema_migrations WHERE module = 'marketplace' ORDER BY name",
       );
-      expect(applied.rows.map((r: { name: string }) => r.name)).toEqual(['0001_initial_schema', '0002_escrow_v2']);
+      expect(applied.rows.map((r: { name: string }) => r.name)).toEqual([
+        '0001_initial_schema',
+        '0002_escrow_v2',
+        '0003_trustless_work',
+      ]);
     });
 
     it('leaves exactly the production columns, keys and indexes', async () => {

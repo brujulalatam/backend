@@ -15,6 +15,7 @@ import { MarketplaceModule } from '@/marketplace/marketplace.module';
 import { PmService } from '@/marketplace/pm/pm.service';
 import { RefundSweeperScheduler } from '@/marketplace/refunds/refund-sweeper.scheduler';
 import { EscrowKeeper } from '@/marketplace/escrow-v2/escrow-keeper';
+import { PaymentsKeeper } from '@/marketplace/trustless-work/payments.keeper';
 import { EscrowEventIndexer } from '@/marketplace/escrow-v2/event-indexer';
 import { StellarHealth } from '@/marketplace/routes/system.controller';
 import { StellarChain } from '@/marketplace/stellar/chain';
@@ -130,6 +131,9 @@ export const BASE_ENV: Record<string, string | undefined> = {
   // The suite exercises the legacy v1 flow; its own tests switch it off.
   LEGACY_ORCHESTRATOR_SETTLEMENT: 'true',
   KEEPER_SECRET_KEY: undefined,
+  TRUSTLESS_WORK_API_KEY: undefined,
+  TRUSTLESS_WORK_PLATFORM_ADDRESS: undefined,
+  TRUSTLESS_WORK_RESOLVER_SECRET_KEY: undefined,
   AGENT_DELIVERY_SECRETS: undefined,
   AUTH_AUDIENCES: 'https://app.test',
   SESSION_TOKEN_SECRET: 'test-session-secret-0123456789abcdef-0123456789',
@@ -153,6 +157,7 @@ export const BASE_ENV: Record<string, string | undefined> = {
 export class FakeAccess {
   readonly refused = new Set<string>();
   readonly linked = new Map<string, number>();
+  readonly admins = new Set<number>();
   private readonly people = new Map<string, Person>();
 
   /** A GitHub session token for a person with this standing. */
@@ -163,6 +168,7 @@ export class FakeAccess {
   }
 
   person = async (token: string | null | undefined): Promise<Person | null> => this.people.get(token ?? '') ?? null;
+  isAdmin = (userId: number): boolean => this.admins.has(userId);
   linkWallet = async (userId: number, wallet: string): Promise<void> => void this.linked.set(wallet, userId);
   walletApproved = async (wallet: string): Promise<boolean> => !this.refused.has(wallet);
 }
@@ -241,6 +247,8 @@ export async function createMarketplaceApp(
     .overrideProvider(RefundSweeperScheduler)
     .useValue({})
     .overrideProvider(EscrowKeeper)
+    .useValue({})
+    .overrideProvider(PaymentsKeeper)
     .useValue({})
     .overrideProvider(EscrowEventIndexer)
     .useValue({ runCycle: async () => 0 });

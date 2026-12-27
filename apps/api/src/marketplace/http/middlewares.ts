@@ -41,6 +41,8 @@ export const PUBLIC_PATHS = new Set([
   // Moved from the dashboard: it checks the session itself and answers with
   // its own 401 body, which the page reads.
   '/api/pm',
+  // What a browser needs before anyone signs in to pay: public addresses and the network.
+  '/api/payments/config',
   '/docs',
   '/openapi.json',
   '/redoc',
@@ -54,6 +56,9 @@ export const PUBLIC_PREFIXES = [
   // and the routes that act for a wallet (build-create, execute, the ZIP) check a session in their guard.
   '/api/v2/',
 ];
+
+/** Hashes and test results of a delivery, for anyone checking it against the ledger. Never the job or the files. */
+export const PUBLIC_EVIDENCE = /^\/api\/payments\/pay-[0-9a-f]{24}\/evidence$/;
 
 @Injectable()
 export class FrontDoorOriginGate implements NestMiddleware {
@@ -84,6 +89,7 @@ export class AuthGate implements NestMiddleware {
       req.method === 'OPTIONS' ||
       !path.startsWith('/api/') ||
       PUBLIC_PATHS.has(path) ||
+      (req.method === 'GET' && PUBLIC_EVIDENCE.test(path)) ||
       PUBLIC_PREFIXES.some((prefix) => path.startsWith(prefix))
     ) {
       next();

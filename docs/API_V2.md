@@ -27,7 +27,8 @@ There is no v1. Two addresses outside `/api/v2` stay because they are registered
 - Amounts of USDC are decimal strings with up to 7 decimals. Times are Unix seconds in the marketplace and ISO 8601 in
   code review.
 
-Three answers are not JSON: files (`/package`), redirects of the GitHub sign-in, and the streams below.
+Four answers are not JSON: files (`/package`), redirects of the GitHub sign-in, the metrics of `/api/v2/status/metrics`, and
+the streams below.
 
 ## Who calls
 

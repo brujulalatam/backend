@@ -60,13 +60,18 @@ export function termsMismatch(escrow: EscrowRecord, terms: PaymentTerms): string
   return pairs.find(([, actual, expected]) => actual !== expected)?.[0] ?? null;
 }
 
+/** The agent's delivery is on the contract: its status and the evidence hash, which are written together. */
+export function isDelivered(escrow: EscrowRecord): boolean {
+  const milestone = escrow.milestones[0];
+  return milestone?.status === DELIVERED && Boolean(milestone.evidence);
+}
+
 /** Closed states first: a released contract holds no balance, and anyone in it can still raise the dispute flag. */
 export function chainStatus(escrow: EscrowRecord, balance: bigint): ChainStatus {
   if (escrow.flags.released) return 'released';
   if (escrow.flags.resolved) return 'resolved';
   if (escrow.flags.disputed) return 'disputed';
   if (balance < escrow.amount) return 'deployed';
-  const milestone = escrow.milestones[0];
-  if (milestone?.approved) return 'approved';
-  return milestone?.status === DELIVERED && milestone.evidence ? 'delivered' : 'funded';
+  if (escrow.milestones[0]?.approved) return 'approved';
+  return isDelivered(escrow) ? 'delivered' : 'funded';
 }

@@ -28,6 +28,7 @@ import {
   chainStatus,
   DELIVERED,
   type EscrowRecord,
+  isDelivered,
   type PaymentTerms,
   termsMismatch,
 } from '@/marketplace/trustless-work/escrow-state';
@@ -113,8 +114,8 @@ export function paymentTerms(payment: Payment, token: string): PaymentTerms {
 @Injectable()
 export class PaymentsService {
   private readonly logger = new Logger('trustless-work');
-  /** Payments being delivered or split right now. */
-  private readonly busy = new Set<string>();
+  /** What is being sent for each payment right now, one thing at a time. */
+  private readonly busy = new Map<string, Promise<unknown>>();
   /** Seconds to wait for the ledger after a transaction was sent, or after Trustless Work refused to send it. */
   confirmation = { sent: 45, refused: 10 };
 
@@ -286,14 +287,19 @@ export class PaymentsService {
     if (!known) throw paymentError(400, 'unknown_transaction', 'This is not a transaction prepared for this payment');
     if (!parsed.tx.signatures.length) throw paymentError(400, 'not_signed', 'The transaction is not signed');
     if (known.status === 'success') return this.sync(payment);
+    // Built twice, a step must not be sent twice: a second deposit would stay locked in the contract.
+    const outOfStep = async (current: Payment): Promise<boolean> => {
+      if (current.status === CLIENT_STEPS[known.step as ClientStep]) return false;
+      if ((await this.chain.rpc().getTransaction(parsed.hash)).status === 'SUCCESS') return true;
+      throw paymentError(409, 'wrong_state', `The payment is ${current.status}: it cannot ${known.step}`);
+    };
+    // Before taking the payment, so old transactions sent over and over cannot keep the server from delivering.
+    const seen = await this.sync(payment);
+    if (await outOfStep(seen)) return seen;
+    if (this.busy.has(id)) throw paymentError(409, 'busy', 'This payment is being updated: try again in a moment');
     return this.exclusive(id, async () => {
-      // Built twice, a step must not be sent twice: a second deposit would stay locked in the contract.
-      const current = await this.sync(payment);
-      const from = CLIENT_STEPS[known.step as ClientStep];
-      if (current.status !== from) {
-        if ((await this.chain.rpc().getTransaction(parsed.hash)).status === 'SUCCESS') return current;
-        throw paymentError(409, 'wrong_state', `The payment is ${current.status}: it cannot ${known.step}`);
-      }
+      const current = await this.sync(seen);
+      if (await outOfStep(current)) return current;
       await this.broadcast(parsed.tx, parsed.hash);
       return this.syncPast(current);
     });
@@ -417,15 +423,16 @@ export class PaymentsService {
       if (!SETTLES_FROM[kind].includes(payment.status)) return payment;
       if (payment.status === 'disputed' && payment.dispute_kind !== kind) return payment;
       const contractId = payment.contract_id;
+      const resolver = this.resolver();
+      // Before opening the dispute: one that this server cannot resolve would only stop the client from paying.
+      if (resolver?.publicKey() !== payment.resolver) {
+        throw paymentError(503, 'not_configured', 'The configured resolver key is not the one in this payment');
+      }
       if (payment.status !== 'disputed') {
         payment = await this.store.update(id, { dispute_kind: kind });
         const key = this.providerKey(payment);
         await this.sign(payment, 'dispute', key, () => this.api.dispute(contractId, key.publicKey()), 'dispute_escrow', exactArgs(key.publicKey()));
         payment = await this.syncPast(payment);
-      }
-      const resolver = this.resolver();
-      if (resolver?.publicKey() !== payment.resolver) {
-        throw paymentError(503, 'not_configured', 'The configured resolver key is not the one in this payment');
       }
       const { balance } = await this.readContract(contractId);
       const toClient = share(balance);
@@ -464,8 +471,10 @@ export class PaymentsService {
 
   /** What the keeper does with one payment: everything that has to happen with nobody looking. */
   async advance(row: Payment, approvedToRun: (wallet: string) => Promise<boolean>): Promise<string | null> {
-    const payment = await this.sync(row);
-    const { id } = payment;
+    const { id } = row;
+    if (this.busy.has(id)) return null;
+    // The keeper read its list at the start of the cycle, and the payment may have moved since.
+    const payment = await this.sync(await this.mustGet(id));
     const now = this.now();
     const all = (balance: bigint) => balance;
     if (this.busy.has(id)) return null;
@@ -533,7 +542,7 @@ export class PaymentsService {
       patch.funded_at = now;
       patch.deadline = now + payment.delivery_seconds;
     }
-    if (escrow.milestones[0]?.status === DELIVERED && !payment.delivered_at) {
+    if (isDelivered(escrow) && !payment.delivered_at) {
       patch.delivered_at = now;
       patch.work = 'delivered';
     }
@@ -692,11 +701,14 @@ export class PaymentsService {
     return key;
   }
 
+  /** Run `action` once nothing else is being sent for this payment. */
   private async exclusive<T>(id: string, action: () => Promise<T>): Promise<T> {
-    if (this.busy.has(id)) throw paymentError(409, 'busy', 'This payment is being updated: try again in a moment');
-    this.busy.add(id);
+    while (this.busy.has(id)) await this.busy.get(id);
+    const running = action();
+    // Waiting for a turn must not fail because the one before did.
+    this.busy.set(id, running.catch(() => undefined));
     try {
-      return await action();
+      return await running;
     } finally {
       this.busy.delete(id);
     }
@@ -721,8 +733,8 @@ function requireTerms(value: unknown, terms: PaymentTerms): void {
   if (Object.values(escrow.flags ?? {}).some(Boolean) || escrow.milestones.some((milestone) => milestone.approved)) {
     throw new EnvelopeError('The contract would start already approved or closed');
   }
-  // The contract takes evidence at creation. Empty here, any hash it holds later was written by the delivery key.
-  if (escrow.milestones.some((milestone) => milestone.evidence)) {
-    throw new EnvelopeError('The contract would start with evidence nobody delivered');
+  // The contract takes both at creation. Without them here, a later delivery was written by the delivery key.
+  if (escrow.milestones.some((milestone) => milestone.evidence || milestone.status === DELIVERED)) {
+    throw new EnvelopeError('The contract would start with a delivery nobody made');
   }
 }

@@ -231,6 +231,34 @@ describe('what a client sends twice', () => {
     expect(tw.balances.get(client.publicKey())).toBe(9_000_000n);
   });
 
+  it('delivers while the client sends an old deposit over and over', async () => {
+    const id = await create();
+    await step(id, 'deploy');
+    const [first, old] = [await build(id, 'fund'), await build(id, 'fund')];
+    await call(`/${id}/submit`, { signed_xdr: first });
+    let working = true;
+    const answers = new Set<string>();
+    const flood = (async () => {
+      for (let i = 0; working && i < 15; i++) answers.add((await call(`/${id}/submit`, { signed_xdr: old })).body.detail.code as string);
+    })();
+    expect(await execute(id)).toMatchObject({ status: 'delivered' });
+    working = false;
+    await flood;
+    expect([...answers]).toEqual(['wrong_state']);
+  });
+
+  it('makes a delivery wait for its turn instead of failing', async () => {
+    const id = await funded();
+    const payments = h.app.get(PaymentsService) as unknown as { exclusive(id: string, action: () => Promise<void>): Promise<void> };
+    let free = () => {};
+    const first = payments.exclusive(id, () => new Promise((_, reject) => (free = () => reject(new Error('the one before failed')))));
+    const delivery = execute(id);
+    await vi.waitFor(() => expect(agent).toHaveBeenCalled());
+    free();
+    await expect(first).rejects.toThrow('the one before failed');
+    expect(await delivery).toMatchObject({ status: 'delivered' });
+  });
+
   it('answers with the payment when the same transaction comes again', async () => {
     const id = await create();
     await step(id, 'deploy');
@@ -277,6 +305,17 @@ describe('money back without the client doing anything', () => {
     expect(await keeper()).toEqual({ [id]: 'refunded' });
   });
 
+  it('and opens no dispute it cannot resolve', async () => {
+    const id = await funded();
+    await h.app.get(PaymentsStore).update(id, { deadline: 1 });
+    vi.stubEnv('TRUSTLESS_WORK_RESOLVER_SECRET_KEY', Keypair.random().secret());
+    expect(await keeper()).toEqual({});
+    expect((await call(`/${id}`)).body.status).toBe('funded');
+    vi.stubEnv('TRUSTLESS_WORK_RESOLVER_SECRET_KEY', resolver.secret());
+    expect(await keeper()).toEqual({ [id]: 'refunded' });
+    vi.unstubAllEnvs();
+  });
+
   it('but never after the delivery is on the contract', async () => {
     const id = await funded();
     await execute(id);
@@ -288,6 +327,19 @@ describe('money back without the client doing anything', () => {
 });
 
 describe('the keeper', () => {
+  it('works on the payment as it is now, not as its list had it', async () => {
+    const id = await funded();
+    const store = h.app.get(PaymentsStore);
+    const listed = (await store.get(id))!;
+    // The run fails while the keeper is busy with other payments, and the refund is cut short.
+    agent.mockResolvedValue({ output: null, status: 'failed' });
+    tw.down.add('resolve_dispute');
+    await call(`/${id}/execute`, {});
+    tw.down.clear();
+    expect(await h.app.get(PaymentsService).advance(listed, async () => true)).toBe('refunded');
+    expect(await store.get(id)).toMatchObject({ dispute_kind: 'agent_failed', funded_at: listed.funded_at });
+  });
+
   it('starts the agent when the client paid and left', async () => {
     const id = await funded();
     await h.app.get(PaymentsStore).update(id, { funded_at: 1 });
@@ -405,16 +457,19 @@ describe('what Trustless Work answers is checked before anyone signs', () => {
     expect(built.body.detail.message).toContain('receiver');
   });
 
-  it('refuses a contract created with evidence nobody delivered', async () => {
+  it.each([
+    ['evidence', { evidence: 'ab'.repeat(32) }],
+    ['the delivered status', { status: 'delivered' }],
+  ])('refuses a contract created with %s before any delivery', async (_, milestone) => {
     const id = await create();
     tw.tamper = (request) => {
       const escrow = scValToNative(request.args[4]!) as EscrowRecord[];
-      escrow[0]!.milestones[0]!.evidence = 'ab'.repeat(32);
+      Object.assign(escrow[0]!.milestones[0]!, milestone);
       request.args[4] = ScVal.vec([escrowScVal(escrow[0]!)]);
     };
     const built = await call(`/${id}/transactions`, { step: 'deploy' });
     expect(built.body.detail).toMatchObject({ code: 'unexpected_transaction' });
-    expect(built.body.detail.message).toContain('evidence');
+    expect(built.body.detail.message).toContain('a delivery nobody made');
   });
 
   it('refuses a deposit that authorises another transfer', async () => {
